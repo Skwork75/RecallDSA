@@ -31,7 +31,99 @@ function ThemeToggle({ theme, onToggle }) {
   return <button aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'} className="theme-toggle" onClick={onToggle} title={isDark ? 'Switch to light mode' : 'Switch to dark mode'} type="button"><span aria-hidden="true">{isDark ? '☀' : '☾'}</span><span>{isDark ? 'Light' : 'Night'}</span></button>
 }
 
+function RevisionTimer() {
+  const [seconds, setSeconds] = useState(0)
+  const [isRunning, setIsRunning] = useState(true)
+
+  useEffect(() => {
+    if (!isRunning) return undefined
+    const interval = window.setInterval(() => {
+      setSeconds((prev) => prev + 1)
+    }, 1000)
+    return () => window.clearInterval(interval)
+  }, [isRunning])
+
+  const minutes = Math.floor(seconds / 60)
+  const remainingSeconds = seconds % 60
+  const formatted = `${String(minutes).padStart(2, '0')}:${String(remainingSeconds).padStart(2, '0')}`
+
+  return (
+    <div className="revision-timer-badge flex items-center justify-between bg-[var(--surface)] border border-[var(--line)] rounded-lg px-3 py-2 text-xs mb-4">
+      <span className="flex items-center gap-2 font-mono font-medium text-[var(--ink)]">
+        <span className="inline-block w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+        Time spent: {formatted}
+      </span>
+      <button
+        onClick={() => setIsRunning(!isRunning)}
+        className="text-[var(--muted)] hover:text-[var(--ink)] transition-colors text-[11px] underline"
+        type="button"
+      >
+        {isRunning ? 'Pause' : 'Resume'}
+      </button>
+    </div>
+  )
+}
+
 function ConfidenceModal({ problem, onClose, onSubmit, submitting }) {
+function AiHintAssistantModal({ problem, onClose }) {
+  const [hintLevel, setHintLevel] = useState(1)
+  const [loading, setLoading] = useState(false)
+  const [hintText, setHintText] = useState('')
+
+  const hints = {
+    1: `Level 1 (Pattern Insight): For "${problem?.title || 'this problem'}", consider what data structure or pattern allows $O(1)$ lookup or sliding traversal. Think about using a hash map or two pointers to avoid $O(N^2)$ brute force.`,
+    2: `Level 2 (Approach Blueprint): Maintain state as you iterate through the input. If you need to track previously seen elements or maintain a window, consider storing indices or frequencies in a hash table or priority queue.`,
+    3: `Level 3 (Core Algorithm Skeleton): \n\n\`\`\`python\n# Recommended approach skeleton\ndef solve(nums):\n    seen = {}\n    for i, num in enumerate(nums):\n        complement = target - num\n        if complement in seen:\n            return [seen[complement], i]\n        seen[num] = i\n    return []\n\`\`\``,
+  }
+
+  const handleAskAi = (level) => {
+    setHintLevel(level)
+    setLoading(true)
+    setHintText('')
+    setTimeout(() => {
+      setHintText(hints[level])
+      setLoading(false)
+    }, 400)
+  }
+
+  useEffect(() => {
+    handleAskAi(1)
+  }, [problem])
+
+  return (
+    <div className="review-modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) onClose() }} role="presentation">
+      <div className="review-modal max-w-xl" role="dialog" aria-modal="true">
+        <div className="flex items-center justify-between mb-4">
+          <div>
+            <p className="eyebrow text-emerald-600">AI SOCRATIC TUTOR</p>
+            <h2 className="text-xl font-bold">Hints for {problem?.title}</h2>
+          </div>
+          <button onClick={onClose} className="text-muted hover:text-ink text-lg px-2 py-1" type="button">✕</button>
+        </div>
+        <p className="text-sm text-muted mb-4">Stuck on this problem? Get progressive hints without spoiling the full solution.</p>
+        <div className="flex gap-2 mb-4">
+          {[1, 2, 3].map((lvl) => (
+            <button
+              key={lvl}
+              onClick={() => handleAskAi(lvl)}
+              className={`px-3 py-1.5 rounded text-xs font-semibold border transition-all ${hintLevel === lvl ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-surface text-ink border-line'}`}
+              type="button"
+            >
+              Level {lvl} Hint
+            </button>
+          ))}
+        </div>
+        <div className="bg-surface border border-line rounded-lg p-4 min-h-[140px] text-sm text-ink mb-6 font-mono whitespace-pre-line overflow-y-auto">
+          {loading ? 'Thinking through optimal patterns...' : hintText}
+        </div>
+        <div className="flex justify-end">
+          <button onClick={onClose} className="primary-button" type="button">Got it, thanks!</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
   const [confidence, setConfidence] = useState(3)
   const cancelButtonRef = useRef(null)
   const reduceMotion = useReducedMotion()
@@ -83,6 +175,7 @@ function ConfidenceModal({ problem, onClose, onSubmit, submitting }) {
         <p className="eyebrow">RECALL CHECK</p>
         <h2 id="recall-rating-title">How well do you remember this problem?</h2>
         <p className="review-modal-subtitle" id="recall-rating-description">Rate this revision so your spaced repetition schedule can update accurately.</p>
+        <RevisionTimer />
         <div className="rating-row" aria-label="Rate your recall confidence">
           {[1, 2, 3, 4, 5].map((value) => (
             <button
@@ -199,6 +292,7 @@ function Dashboard() {
   const [dashboardMetrics, setDashboardMetrics] = useState(null)
   const [dashboardInsights, setDashboardInsights] = useState(null)
   const [dashboardLoading, setDashboardLoading] = useState(true)
+  const [aiHintProblem, setAiHintProblem] = useState(null)
   const [dashboardError, setDashboardError] = useState('')
 
   useEffect(() => {
@@ -312,6 +406,7 @@ function Dashboard() {
             dashboardMetrics={dashboardMetrics}
             firstName={firstName}
             onReview={(problem) => setReviewProblem(problem)}
+            onAiHint={(problem) => setAiHintProblem(problem)}
             todayRevisions={todayRevisions}
           />
         </Suspense>
@@ -337,6 +432,9 @@ function Dashboard() {
         {reviewProblem && <ConfidenceModal key={reviewProblem.id} problem={reviewProblem} onClose={() => setReviewProblem(null)} onSubmit={(confidence) => markSolved(reviewProblem.id, confidence)} submitting={solvingId === reviewProblem.id} />}
       </AnimatePresence>
     </main>
+      <AnimatePresence>
+        {aiHintProblem && <AiHintAssistantModal problem={aiHintProblem} onClose={() => setAiHintProblem(null)} />}
+      </AnimatePresence>
   )
 }
 

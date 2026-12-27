@@ -29,6 +29,7 @@ function DashboardOverview({
   dashboardMetrics,
   onReview,
   todayRevisions,
+  onAiHint,
 }) {
   const reduceMotion = useReducedMotion()
   const patterns = (dashboardInsights?.patternStrength?.patterns ?? []).filter((pattern) => pattern.total_problems > 0)
@@ -101,6 +102,7 @@ function DashboardOverview({
         <div className="section-heading"><div><p className="eyebrow">TODAY'S REVISION</p><h2>{dashboardLoading ? "Loading today's revisions…" : todayRevisions.length === 0 ? 'Nothing due today' : `You have ${todayRevisions.length} problem${todayRevisions.length === 1 ? '' : 's'} to revise.`}</h2></div><span className="result-count">{dashboardLoading ? '—' : `${todayRevisions.length} due`}</span></div>
         {dashboardLoading && <div className="revision-skeletons" aria-label="Loading today's revisions"><i /><i /><i /></div>}
         {!dashboardLoading && todayRevisions.length === 0 ? <div className="empty-state">{dashboardMetrics?.total_problems_tracked ? `No revisions are scheduled for today.${nextReviewDate ? ` Your next review is on ${nextReviewDate}.` : ' Add another problem or explore a new pattern to keep building your queue.'}` : 'Your review queue is empty. Explore a sheet or add a problem to begin.'}</div> : !dashboardLoading && <div className="revision-list">{todayRevisions.map((progress) => <article className="revision-card" key={progress.id}><div className="revision-card-header"><span className={`difficulty-dot ${progress.problem.difficulty.toLowerCase()}`} /><span className="difficulty-label">{progress.problem.difficulty}</span><span className="revision-due-label">Due today</span></div><h3>{progress.problem.title}</h3><p className="pattern-label">{progress.problem.pattern?.p_name || 'Uncategorized pattern'}</p><div className="revision-card-footer"><button className="primary-button" onClick={() => onReview(progress.problem)} type="button">Start Revision</button></div></article>)}</div>}
+<div className="flex gap-2 mt-2"><button className="primary-button flex-1" onClick={() => onReview(progress.problem)} type="button">Start Revision</button><button className="secondary-button" onClick={() => onAiHint(progress.problem)} type="button">💡 AI Hint</button></div>
       </section>
 
       <div className="dashboard-weekly-assessment"><AssessmentCard /></div>
