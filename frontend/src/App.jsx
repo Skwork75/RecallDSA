@@ -430,11 +430,9 @@ function Dashboard() {
       </div>
       <AnimatePresence>
         {reviewProblem && <ConfidenceModal key={reviewProblem.id} problem={reviewProblem} onClose={() => setReviewProblem(null)} onSubmit={(confidence) => markSolved(reviewProblem.id, confidence)} submitting={solvingId === reviewProblem.id} />}
-      </AnimatePresence>
-    </main>
-      <AnimatePresence>
         {aiHintProblem && <AiHintAssistantModal problem={aiHintProblem} onClose={() => setAiHintProblem(null)} />}
       </AnimatePresence>
+    </main>
   )
 }
 
