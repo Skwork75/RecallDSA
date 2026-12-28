@@ -51,5 +51,10 @@ urlpatterns = [
     path('analytics/activity-heatmap/', views.activity_heatmap, name='activity-heatmap'),
     path('analytics/confidence-trend/', views.confidence_trend, name='confidence-trend'),
     path('problems/<int:problem_id>/detail/', views.problem_detail, name='problem-detail'),
+    path('problems/<int:problem_id>/editor/', views.problem_editor, name='problem-editor'),
+    path('problems/<int:problem_id>/run/', views.run_problem_code, name='run-problem-code'),
+    path('problems/<int:problem_id>/custom-run/', views.run_custom_problem_code, name='run-custom-problem-code'),
+    path('problems/<int:problem_id>/submit/', views.submit_problem_code, name='submit-problem-code'),
+    path('problems/<int:problem_id>/submissions/', views.problem_code_submissions, name='problem-code-submissions'),
     path('problems/<int:problem_id>/solve/', views.mark_problem_solved, name='mark-problem-solved'),
 ]

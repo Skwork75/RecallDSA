@@ -148,6 +148,9 @@ REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
         'rest_framework_simplejwt.authentication.JWTAuthentication',
     ),
+    'DEFAULT_THROTTLE_RATES': {
+        'code_execution': '30/hour',
+    },
 }
 
 from datetime import timedelta
@@ -159,3 +162,11 @@ SIMPLE_JWT = {
     'BLACKLIST_AFTER_ROTATION': True,
     'AUTH_HEADER_TYPES': ('Bearer',),
 }
+
+JUDGE0_API_URL = os.getenv('JUDGE0_API_URL', '').rstrip('/')
+JUDGE0_API_KEY = os.getenv('JUDGE0_API_KEY', '')
+JUDGE0_API_HOST = os.getenv('JUDGE0_API_HOST', '')
+JUDGE0_PYTHON_LANGUAGE_ID = int(os.getenv('JUDGE0_PYTHON_LANGUAGE_ID', '71'))
+JUDGE0_CPU_TIME_LIMIT = float(os.getenv('JUDGE0_CPU_TIME_LIMIT', '2'))
+JUDGE0_WALL_TIME_LIMIT = float(os.getenv('JUDGE0_WALL_TIME_LIMIT', '5'))
+JUDGE0_MEMORY_LIMIT_KB = int(os.getenv('JUDGE0_MEMORY_LIMIT_KB', '131072'))

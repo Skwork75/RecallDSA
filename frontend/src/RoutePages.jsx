@@ -352,6 +352,7 @@ export function ProblemDetailPage() {
       {error && <div className="empty-state error-state" role="alert">{error}</div>}
       {!loading && !error && !problem && <div className="empty-state">This problem could not be found.</div>}
       {problem && <PageHeading eyebrow={problem.pattern?.p_name || 'PROBLEM'} title={problem.title} description={`${problem.difficulty} · LeetCode #${problem.leetcode_id} · ${problem.is_solved ? 'Solved' : 'Unsolved'}`} />}
+      {problem && <Link className="primary-button" to={`/problems/${problem.id}/code`}>Open Python editor <span>→</span></Link>}
       {problem?.link && <a className="primary-button" href={problem.link} rel="noreferrer" target="_blank">Open on LeetCode ↗</a>}
     </main>
   )

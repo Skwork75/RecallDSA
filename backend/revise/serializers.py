@@ -1,8 +1,10 @@
 from .models import (
     Assessment,
     AssessmentProblem,
+    CodeSubmission,
     Pattern,
     Problem,
+    ProblemTestCase,
     Solved,
     UserProblem,
     UserProblemProgress,
@@ -12,6 +14,7 @@ from .models import (
 )
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
+from django.db.models import Count
 import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from rest_framework import serializers
@@ -167,6 +170,51 @@ class ProblemSerializer(serializers.ModelSerializer):
         if not request or not request.user.is_authenticated:
             return False
         return UserProblem.objects.filter(user=request.user, problem=problem, solved=True).exists()
+
+
+class SampleTestCaseSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ProblemTestCase
+        fields = ['id', 'name', 'order', 'input_data', 'expected_output']
+
+
+class ProblemEditorSerializer(serializers.ModelSerializer):
+    samples = serializers.SerializerMethodField()
+    submission_ready = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Problem
+        fields = [
+            'id', 'slug', 'title', 'leetcode_id', 'difficulty', 'link',
+            'description', 'starter_code', 'execution_config', 'samples',
+            'submission_ready',
+        ]
+
+    def get_samples(self, problem):
+        samples = problem.test_cases.filter(case_type=ProblemTestCase.CaseType.SAMPLE)
+        return SampleTestCaseSerializer(samples, many=True).data
+
+    def get_submission_ready(self, problem):
+        cases = problem.test_cases.values('case_type').annotate(count=Count('id'))
+        counts = {row['case_type']: row['count'] for row in cases}
+        config = problem.execution_config or {}
+        configured = (
+            config.get('mode') == 'stdio'
+            or config.get('mode') == 'design' and bool(config.get('class_name'))
+            or config.get('mode') == 'function' and bool(config.get('function_name'))
+        )
+        return bool(
+            problem.starter_code.strip()
+            and configured
+            and counts.get(ProblemTestCase.CaseType.SAMPLE, 0) >= 2
+            and counts.get(ProblemTestCase.CaseType.HIDDEN, 0) >= 1
+        )
+
+
+class CodeSubmissionSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = CodeSubmission
+        fields = ['id', 'problem', 'mode', 'status', 'runtime_ms', 'memory_kb', 'results', 'created_at']
 
 
 class UserProblemProgressSerializer(serializers.ModelSerializer):

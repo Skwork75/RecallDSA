@@ -58,6 +58,8 @@ class Problem(models.Model):
     pattern = models.ForeignKey(Pattern, on_delete=models.PROTECT, related_name='problems', null=True, blank=True)
     patterns = models.ManyToManyField(Pattern, related_name='problem_memberships', blank=True)
     description = models.TextField(blank=True, default='')
+    starter_code = models.TextField(blank=True, default='')
+    execution_config = models.JSONField(blank=True, default=dict)
     created_at = models.DateTimeField(default=timezone.now)
 
     def save(self, *args, **kwargs):
@@ -75,6 +77,30 @@ class Problem(models.Model):
 
     def __str__(self):
         return self.title
+
+
+class ProblemTestCase(models.Model):
+    class CaseType(models.TextChoices):
+        SAMPLE = 'sample', 'Sample'
+        HIDDEN = 'hidden', 'Hidden'
+
+    problem = models.ForeignKey(Problem, on_delete=models.CASCADE, related_name='test_cases')
+    input_data = models.JSONField()
+    expected_output = models.JSONField()
+    case_type = models.CharField(max_length=10, choices=CaseType.choices)
+    order = models.PositiveSmallIntegerField()
+    name = models.CharField(max_length=100, blank=True, default='')
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ['order', 'id']
+        constraints = [
+            models.UniqueConstraint(fields=['problem', 'order'], name='unique_problem_test_case_order'),
+        ]
+
+    @property
+    def is_hidden(self):
+        return self.case_type == self.CaseType.HIDDEN
 
 
 class GlobalProblem(Problem):
@@ -108,6 +134,43 @@ class UserProblem(models.Model):
 
     def __str__(self):
         return f'{self.user} - {self.problem}'
+
+
+class CodeSubmission(models.Model):
+    class Status(models.TextChoices):
+        ACCEPTED = 'accepted', 'Accepted'
+        SAMPLES_PASSED = 'samples_passed', 'Samples Passed'
+        EXECUTED = 'executed', 'Executed'
+        WRONG_ANSWER = 'wrong_answer', 'Wrong Answer'
+        SYNTAX_ERROR = 'syntax_error', 'Syntax Error'
+        RUNTIME_ERROR = 'runtime_error', 'Runtime Error'
+        TIME_LIMIT_EXCEEDED = 'time_limit_exceeded', 'Time Limit Exceeded'
+        MEMORY_LIMIT_EXCEEDED = 'memory_limit_exceeded', 'Memory Limit Exceeded'
+        EXECUTION_ERROR = 'execution_error', 'Execution Error'
+
+    class Mode(models.TextChoices):
+        RUN = 'run', 'Run samples'
+        CUSTOM = 'custom', 'Custom input'
+        SUBMIT = 'submit', 'Submit'
+
+    user = models.ForeignKey(get_user_model(), on_delete=models.CASCADE, related_name='code_submissions')
+    problem = models.ForeignKey(Problem, on_delete=models.CASCADE, related_name='code_submissions')
+    source_code = models.TextField()
+    mode = models.CharField(max_length=10, choices=Mode.choices)
+    status = models.CharField(max_length=24, choices=Status.choices)
+    runtime_ms = models.PositiveIntegerField(null=True, blank=True)
+    memory_kb = models.PositiveIntegerField(null=True, blank=True)
+    results = models.JSONField(blank=True, default=list)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['user', 'problem', '-created_at'], name='code_sub_user_prob_idx'),
+        ]
+
+    def __str__(self):
+        return f'{self.user} - {self.problem} ({self.status})'
 
 
 class UserProblemProgress(models.Model):

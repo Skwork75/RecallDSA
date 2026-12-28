@@ -7,16 +7,19 @@ from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.core.management import call_command
+from django.test import override_settings
 from django.utils import timezone
 from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
 from .models import (
 	Assessment,
 	AssessmentProblem,
+	CodeSubmission,
 	DSASheet,
 	DSASheetProblem,
 	Pattern,
 	Problem,
+	ProblemTestCase,
 	ReviewEvent,
 	UserProblem,
 	UserProblemProgress,
@@ -24,6 +27,7 @@ from .models import (
 from .services import generate_milestone_assessments, generate_weekly_assessment
 from .sm2 import calculate_next_review
 from .integrations import parse_leetcode_url
+from .execution import build_runner_source
 
 
 class PatternExplorerApiTests(APITestCase):
@@ -47,6 +51,199 @@ class PatternExplorerApiTests(APITestCase):
 		self.assertEqual(pattern_data['name'], pattern.p_name)
 		self.assertEqual(pattern_data['total_questions'], 1)
 		self.assertEqual(pattern_data['difficulty_distribution'], {'Easy': 1})
+
+
+class CodeEditorApiTests(APITestCase):
+	def setUp(self):
+		self.user = get_user_model().objects.create_user(username='editor-user', password='secure-password-123')
+		self.other_user = get_user_model().objects.create_user(username='other-editor-user', password='secure-password-123')
+		self.problem = Problem.objects.create(
+			title='Editor API test problem',
+			leetcode_id=2147482999,
+			link='https://leetcode.com/problems/editor-api-test-problem/',
+			difficulty='Easy',
+			starter_code='class Solution:\n    def solve(self, value):\n        pass\n',
+			execution_config={
+				'mode': 'function',
+				'class_name': 'Solution',
+				'function_name': 'solve',
+				'parameters': ['value'],
+				'tree_argument_indexes': [],
+			},
+		)
+		ProblemTestCase.objects.create(
+			problem=self.problem,
+			input_data=[1],
+			expected_output=1,
+			case_type=ProblemTestCase.CaseType.SAMPLE,
+			order=1,
+			name='Visible sample 1',
+		)
+		ProblemTestCase.objects.create(
+			problem=self.problem,
+			input_data=[2],
+			expected_output=2,
+			case_type=ProblemTestCase.CaseType.SAMPLE,
+			order=2,
+			name='Visible sample 2',
+		)
+		ProblemTestCase.objects.create(
+			problem=self.problem,
+			input_data=['hidden-secret-input'],
+			expected_output='hidden-secret-output',
+			case_type=ProblemTestCase.CaseType.HIDDEN,
+			order=3,
+			name='Private case',
+		)
+		self.client.force_authenticate(self.user)
+
+	def test_editor_response_contains_samples_but_never_hidden_test_data(self):
+		response = self.client.get(f'/api/problems/{self.problem.id}/editor/')
+
+		self.assertEqual(response.status_code, 200)
+		payload = json.dumps(response.json())
+		self.assertIn('Visible sample 1', payload)
+		self.assertNotIn('hidden-secret-input', payload)
+		self.assertNotIn('hidden-secret-output', payload)
+		self.assertTrue(response.json()['submission_ready'])
+
+	def test_submissions_are_scoped_to_the_authenticated_owner(self):
+		submission = CodeSubmission.objects.create(
+			user=self.user,
+			problem=self.problem,
+			source_code='print("private")',
+			mode=CodeSubmission.Mode.SUBMIT,
+			status=CodeSubmission.Status.ACCEPTED,
+		)
+		self.client.force_authenticate(self.other_user)
+
+		response = self.client.get(f'/api/problems/{self.problem.id}/submissions/')
+
+		self.assertEqual(response.status_code, 200)
+		self.assertEqual(response.json(), [])
+		self.assertEqual(CodeSubmission.objects.get(pk=submission.pk).user, self.user)
+
+	def test_submit_requires_the_minimum_sample_and_hidden_cases(self):
+		self.problem.test_cases.filter(case_type=ProblemTestCase.CaseType.HIDDEN).delete()
+
+		response = self.client.post(
+			f'/api/problems/{self.problem.id}/submit/',
+			{'code': 'class Solution:\n    def solve(self, value):\n        return value'},
+			format='json',
+		)
+
+		self.assertEqual(response.status_code, 409)
+		self.assertIn('not ready for submission', response.json()['detail'])
+
+	@override_settings(JUDGE0_API_URL='')
+	def test_runner_reports_missing_provider_configuration(self):
+		response = self.client.post(
+			f'/api/problems/{self.problem.id}/run/',
+			{'code': 'class Solution:\n    def solve(self, value):\n        return value'},
+			format='json',
+		)
+
+		self.assertEqual(response.status_code, 503)
+		self.assertIn('JUDGE0_API_URL', response.json()['detail'])
+
+	@patch('revise.views.execute_python')
+	def test_sample_run_is_not_reported_as_full_acceptance(self, execute_python):
+		execute_python.side_effect = [
+			{'status': 'completed', 'stdout': '__RECALLDSA_RESULT__:{"result":1}', 'runtime_ms': 1, 'memory_kb': 512},
+			{'status': 'completed', 'stdout': '__RECALLDSA_RESULT__:{"result":2}', 'runtime_ms': 1, 'memory_kb': 512},
+		]
+
+		response = self.client.post(
+			f'/api/problems/{self.problem.id}/run/',
+			{'code': 'class Solution: pass'},
+			format='json',
+		)
+
+		self.assertEqual(response.status_code, 200)
+		self.assertEqual(response.json()['status'], CodeSubmission.Status.SAMPLES_PASSED)
+		self.assertFalse(response.json()['all_passed'])
+
+	@patch('revise.views.execute_python')
+	def test_accepted_submission_marks_tracker_solved_without_changing_review_fields(self, execute_python):
+		execute_python.side_effect = [
+			{'status': 'completed', 'stdout': '__RECALLDSA_RESULT__:{"result":1}', 'runtime_ms': 1, 'memory_kb': 512},
+			{'status': 'completed', 'stdout': '__RECALLDSA_RESULT__:{"result":2}', 'runtime_ms': 1, 'memory_kb': 512},
+			{'status': 'completed', 'stdout': '__RECALLDSA_RESULT__:{"result":"hidden-secret-output"}', 'runtime_ms': 1, 'memory_kb': 512},
+		]
+
+		response = self.client.post(
+			f'/api/problems/{self.problem.id}/submit/',
+			{'code': 'class Solution: pass'},
+			format='json',
+		)
+
+		self.assertEqual(response.status_code, 200)
+		self.assertTrue(response.json()['all_passed'])
+		self.assertNotIn('hidden-secret-output', json.dumps(response.json()))
+		progress = UserProblem.objects.get(user=self.user, problem=self.problem)
+		self.assertTrue(progress.solved)
+		self.assertEqual(progress.revision_count, 0)
+		self.assertIsNone(progress.confidence)
+		self.assertIsNone(progress.next_revision)
+
+	@patch('revise.views.execute_python')
+	def test_custom_execution_does_not_claim_acceptance(self, execute_python):
+		execute_python.return_value = {
+			'status': 'completed',
+			'stdout': '__RECALLDSA_RESULT__:{"result":1}',
+			'runtime_ms': 1,
+			'memory_kb': 512,
+		}
+
+		response = self.client.post(
+			f'/api/problems/{self.problem.id}/custom-run/',
+			{'code': 'class Solution: pass', 'input_data': '[1]'},
+			format='json',
+		)
+
+		self.assertEqual(response.status_code, 200)
+		self.assertEqual(response.json()['status'], CodeSubmission.Status.EXECUTED)
+		self.assertFalse(response.json()['all_passed'])
+		self.assertEqual(response.json()['results'][0]['your_output'], 1)
+
+	def test_runner_source_is_valid_python_without_executing_submission_locally(self):
+		runner_source = build_runner_source(
+			'class Solution:\n    def solve(self, value):\n        return value',
+			self.problem.execution_config,
+			[1],
+		)
+
+		compile(runner_source, '<judge0-runner>', 'exec')
+
+	@patch('revise.views.execute_python')
+	def test_hidden_runtime_error_does_not_expose_exception_input(self, execute_python):
+		from .views import _run_execution_case
+
+		execute_python.return_value = {
+			'status': 'completed',
+			'stdout': '__RECALLDSA_RESULT__:{"error":{"type":"ValueError","message":"hidden-secret-input","line":4}}',
+			'runtime_ms': 10,
+			'memory_kb': 1024,
+		}
+
+		outcome = _run_execution_case(
+			self.problem,
+			'class Solution: pass',
+			['hidden-secret-input'],
+			is_hidden=True,
+		)
+
+		self.assertEqual(outcome['status'], 'runtime_error')
+		self.assertNotIn('hidden-secret-input', json.dumps(outcome))
+
+	def test_problem_execution_seed_is_idempotent(self):
+		call_command('seed_problem_execution', stdout=StringIO())
+		call_command('seed_problem_execution', stdout=StringIO())
+
+		for leetcode_id in (230, 704, 3):
+			problem = Problem.objects.get(leetcode_id=leetcode_id)
+			self.assertTrue(problem.starter_code)
+			self.assertEqual(problem.test_cases.count(), 3)
 
 
 class RevisionSheetGenerationTests(APITestCase):

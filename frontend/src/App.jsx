@@ -20,6 +20,7 @@ import { PatternDetailPage, PatternsPage } from './Patterns.jsx'
 
 const AnalyticsPage = lazy(() => import('./AnalyticsPage.jsx'))
 const DashboardOverview = lazy(() => import('./DashboardOverview.jsx'))
+const CodeEditorPage = lazy(() => import('./CodeEditorPage.jsx'))
 
 const difficultyStyles = { Easy: 'easy', Medium: 'medium', Hard: 'hard' }
 
@@ -485,6 +486,7 @@ function AppRoutes({ theme, onToggleTheme, onThemeChange }) {
           <Route element={<Layout onToggleTheme={onToggleTheme} theme={theme} />}>
             <Route element={<Dashboard />} path="/dashboard" />
             <Route element={<ProblemsPage />} path="/problems" />
+            <Route element={<Suspense fallback={<div className="loading-screen" role="status">Loading code editor...</div>}><CodeEditorPage /></Suspense>} path="/problems/:id/code" />
             <Route element={<ProblemDetailPage />} path="/problems/:id" />
             <Route element={<PatternsPage />} path="/patterns" />
             <Route element={<PatternDetailPage />} path="/patterns/:slug" />

@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, time, timedelta
 from uuid import uuid4
 from django.contrib.auth import authenticate
@@ -6,16 +7,19 @@ from django.db import transaction
 from django.db.models import Avg, Count, Exists, F, Min, OuterRef, Q, Window
 from django.db.models.functions import TruncDate
 from django.db.models.functions.window import RowNumber
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.throttling import SimpleRateThrottle
 from rest_framework_simplejwt.tokens import RefreshToken
 from .serializers import (
     AssessmentSerializer,
     AssessmentProblemSerializer,
     ActivityHeatmapDaySerializer,
+    CodeSubmissionSerializer,
     ConfidenceTrendDaySerializer,
     PatternSerializer,
     ProblemSerializer,
+    ProblemEditorSerializer,
     PatternStrengthResponseSerializer,
     RecommendationSerializer,
     RegisterSerializer,
@@ -31,6 +35,7 @@ from .serializers import (
 from .models import (
     Assessment,
     AssessmentProblem,
+    CodeSubmission,
     LeetCodeSyncedProblem,
     Problem,
     ReviewEvent,
@@ -38,8 +43,17 @@ from .models import (
     DSASheet,
     DSASheetProblem,
     Pattern,
+    ProblemTestCase,
     UserProblemProgress,
     UserSettings,
+)
+from .execution import (
+    ExecutionProviderConfigurationError,
+    ExecutionProviderError,
+    MAX_INPUT_LENGTH,
+    MAX_SOURCE_LENGTH,
+    RESULT_MARKER,
+    execute_python,
 )
 from .sm2 import calculate_next_review
 from .services import (
@@ -329,6 +343,315 @@ def problem_detail(request, problem_id):
     else:
         problem.is_solved = False
     return Response(ProblemSerializer(problem, context={'request': request}).data)
+
+
+def _execution_config_error(config):
+    mode = config.get('mode')
+    if mode == 'stdio':
+        return None
+    if mode == 'design' and config.get('class_name'):
+        return None
+    if mode == 'function' and config.get('function_name'):
+        return None
+    return 'This problem does not have a complete Python execution configuration yet.'
+
+
+class CodeExecutionThrottle(SimpleRateThrottle):
+    scope = 'code_execution'
+
+    def get_cache_key(self, request, view):
+        if not request.user.is_authenticated:
+            return None
+        return self.cache_format % {
+            'scope': self.scope,
+            'ident': request.user.pk,
+        }
+
+
+def _same_execution_output(expected, actual, mode):
+    if mode == 'stdio':
+        return ' '.join(str(expected).split()) == ' '.join(str(actual).split())
+    return json.dumps(expected, sort_keys=True, separators=(',', ':'), ensure_ascii=False) == json.dumps(
+        actual,
+        sort_keys=True,
+        separators=(',', ':'),
+        ensure_ascii=False,
+    )
+
+
+def _run_execution_case(problem, source_code, input_data, expected_output=None, is_hidden=False):
+    result = execute_python(source_code, problem.execution_config, input_data)
+    if result['status'] != 'completed':
+        outcome = {
+            'status': result['status'],
+            'runtime_ms': result.get('runtime_ms'),
+            'memory_kb': result.get('memory_kb'),
+        }
+        if is_hidden:
+            outcome['error'] = {
+                'type': result['status'],
+                'message': 'Execution failed on a hidden test case.',
+            }
+        elif result['status'] == 'syntax_error':
+            outcome['error'] = {
+                'type': 'SyntaxError',
+                'message': (result.get('compile_output') or result.get('stderr') or result.get('message') or 'Invalid Python syntax.')[:2000],
+            }
+        elif result['status'] != 'wrong_answer':
+            outcome['error'] = {
+                'type': result['status'],
+                'message': (result.get('stderr') or result.get('compile_output') or result.get('message') or 'The execution provider could not run this test.')[:2000],
+            }
+        if not is_hidden and result['status'] == 'wrong_answer':
+            outcome['error'] = {'type': 'Execution Error', 'message': 'The provider could not execute this test.'}
+        return outcome
+
+    marker_line = next(
+        (line[len(RESULT_MARKER):] for line in reversed(result['stdout'].splitlines()) if line.startswith(RESULT_MARKER)),
+        None,
+    )
+    if marker_line is None:
+        return {
+            'status': 'execution_error',
+            'runtime_ms': result.get('runtime_ms'),
+            'memory_kb': result.get('memory_kb'),
+            'error': {'type': 'Execution Error', 'message': 'The runner returned no result. Check that the submitted program does not terminate the process.'},
+        }
+    try:
+        runner_result = json.loads(marker_line)
+    except json.JSONDecodeError:
+        return {
+            'status': 'execution_error',
+            'runtime_ms': result.get('runtime_ms'),
+            'memory_kb': result.get('memory_kb'),
+            'error': {'type': 'Execution Error', 'message': 'The runner returned an invalid result.'},
+        }
+
+    if 'error' in runner_result:
+        error = runner_result['error']
+        error_type = error.get('type', 'RuntimeError')
+        return {
+            'status': 'syntax_error' if error_type == 'SyntaxError' else 'runtime_error',
+            'runtime_ms': result.get('runtime_ms'),
+            'memory_kb': result.get('memory_kb'),
+            'error': {
+                'type': error_type,
+                'message': 'Execution failed on a hidden test case.' if is_hidden else error.get('message', 'The submitted code raised an exception.')[:2000],
+                'line': error.get('line'),
+            },
+        }
+
+    actual = runner_result.get('result')
+    passed = expected_output is None or _same_execution_output(
+        expected_output,
+        actual,
+        problem.execution_config.get('mode'),
+    )
+    outcome = {
+        'status': 'accepted' if passed else 'wrong_answer',
+        'runtime_ms': result.get('runtime_ms'),
+        'memory_kb': result.get('memory_kb'),
+    }
+    if not is_hidden:
+        outcome['your_output'] = actual
+        if expected_output is not None:
+            outcome['expected_output'] = expected_output
+        if not passed:
+            outcome['error'] = {
+                'type': 'Wrong Answer',
+                'message': 'Your output did not match the expected output.',
+            }
+    elif not passed:
+        outcome['message'] = 'Hidden test case failed. Your solution produced an incorrect output.'
+    return outcome
+
+
+def _process_code_request(request, problem_id, mode):
+    try:
+        problem = Problem.objects.get(pk=problem_id)
+    except Problem.DoesNotExist:
+        return Response({'detail': 'Problem not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+    source_code = request.data.get('code')
+    if not isinstance(source_code, str) or not source_code.strip():
+        return Response({'code': ['Provide Python source code.']}, status=status.HTTP_400_BAD_REQUEST)
+    if len(source_code) > MAX_SOURCE_LENGTH:
+        return Response({'code': [f'Code must be {MAX_SOURCE_LENGTH} characters or fewer.']}, status=status.HTTP_400_BAD_REQUEST)
+
+    config = problem.execution_config if isinstance(problem.execution_config, dict) else {}
+    config_error = _execution_config_error(config)
+    if config_error:
+        return Response({'detail': config_error}, status=status.HTTP_409_CONFLICT)
+
+    case_results = []
+    total_runtime = 0
+    memory_used = None
+    if mode == CodeSubmission.Mode.RUN:
+        cases = list(problem.test_cases.filter(case_type=ProblemTestCase.CaseType.SAMPLE))
+        if not cases:
+            return Response({'detail': 'No visible sample test cases are configured for this problem.'}, status=status.HTTP_409_CONFLICT)
+        for case_number, test_case in enumerate(cases, start=1):
+            outcome = _run_execution_case(
+                problem,
+                source_code,
+                test_case.input_data,
+                expected_output=test_case.expected_output,
+            )
+            total_runtime += outcome.get('runtime_ms') or 0
+            memory_used = max(memory_used or 0, outcome.get('memory_kb') or 0) or None
+            case_results.append({
+                'case': case_number,
+                'name': test_case.name or f'Sample {case_number}',
+                'is_hidden': False,
+                **outcome,
+            })
+    elif mode == CodeSubmission.Mode.CUSTOM:
+        if 'input_data' not in request.data:
+            return Response({'input_data': ['Provide custom input.']}, status=status.HTTP_400_BAD_REQUEST)
+        input_data = request.data['input_data']
+        if isinstance(input_data, str):
+            input_length = len(input_data)
+        else:
+            input_length = len(json.dumps(input_data, ensure_ascii=False))
+        if input_length > MAX_INPUT_LENGTH:
+            return Response({'input_data': [f'Input must be {MAX_INPUT_LENGTH} characters or fewer.']}, status=status.HTTP_400_BAD_REQUEST)
+        if config.get('mode') == 'stdio' and not isinstance(input_data, str):
+            return Response({'input_data': ['Standard input mode requires text input.']}, status=status.HTTP_400_BAD_REQUEST)
+        if config.get('mode') != 'stdio' and isinstance(input_data, str):
+            try:
+                input_data = json.loads(input_data)
+            except json.JSONDecodeError:
+                return Response({'input_data': ['Enter valid JSON input for this function.']}, status=status.HTTP_400_BAD_REQUEST)
+        outcome = _run_execution_case(problem, source_code, input_data)
+        if outcome['status'] == 'accepted':
+            outcome['status'] = 'executed'
+            outcome['message'] = 'Custom input executed; no expected output was compared.'
+        total_runtime += outcome.get('runtime_ms') or 0
+        memory_used = outcome.get('memory_kb')
+        case_results.append({'case': 1, 'name': 'Custom input', 'is_hidden': False, **outcome})
+    else:
+        cases = list(problem.test_cases.all())
+        sample_count = sum(case.case_type == ProblemTestCase.CaseType.SAMPLE for case in cases)
+        hidden_count = sum(case.case_type == ProblemTestCase.CaseType.HIDDEN for case in cases)
+        if not problem.starter_code.strip() or sample_count < 2 or hidden_count < 1:
+            return Response({
+                'detail': 'This problem is not ready for submission. It needs a Python starter template, two sample cases, and one hidden case.'
+            }, status=status.HTTP_409_CONFLICT)
+        for case_number, test_case in enumerate(cases, start=1):
+            hidden = test_case.case_type == ProblemTestCase.CaseType.HIDDEN
+            outcome = _run_execution_case(
+                problem,
+                source_code,
+                test_case.input_data,
+                expected_output=test_case.expected_output,
+                is_hidden=hidden,
+            )
+            total_runtime += outcome.get('runtime_ms') or 0
+            memory_used = max(memory_used or 0, outcome.get('memory_kb') or 0) or None
+            case_result = {
+                'case': case_number,
+                'name': 'Hidden test case' if hidden else test_case.name or f'Sample {case_number}',
+                'is_hidden': hidden,
+                **outcome,
+            }
+            if hidden and outcome['status'] == 'accepted':
+                case_result['message'] = 'Hidden test case passed.'
+            case_results.append(case_result)
+
+    failure_status = next(
+        (case['status'] for case in case_results if case['status'] not in ('accepted', 'executed')),
+        None,
+    )
+    if failure_status:
+        overall_status = failure_status
+    elif mode == CodeSubmission.Mode.RUN:
+        overall_status = CodeSubmission.Status.SAMPLES_PASSED
+    elif mode == CodeSubmission.Mode.CUSTOM:
+        overall_status = CodeSubmission.Status.EXECUTED
+    else:
+        overall_status = CodeSubmission.Status.ACCEPTED
+    with transaction.atomic():
+        submission = CodeSubmission.objects.create(
+            user=request.user,
+            problem=problem,
+            source_code=source_code,
+            mode=mode,
+            status=overall_status,
+            runtime_ms=total_runtime,
+            memory_kb=memory_used,
+            results=case_results,
+        )
+        if mode == CodeSubmission.Mode.SUBMIT and overall_status == CodeSubmission.Status.ACCEPTED:
+            progress, created = UserProblem.objects.get_or_create(
+                user=request.user,
+                problem=problem,
+                defaults={'solved': True},
+            )
+            if not created and not progress.solved:
+                progress.solved = True
+                progress.save(update_fields=['solved'])
+
+    return Response({
+        **CodeSubmissionSerializer(submission).data,
+        'all_passed': overall_status == CodeSubmission.Status.ACCEPTED,
+    })
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def problem_editor(request, problem_id):
+    problem = Problem.objects.filter(pk=problem_id).prefetch_related('test_cases').first()
+    if problem is None:
+        return Response({'detail': 'Problem not found.'}, status=status.HTTP_404_NOT_FOUND)
+    return Response(ProblemEditorSerializer(problem).data)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+@throttle_classes([CodeExecutionThrottle])
+def run_problem_code(request, problem_id):
+    try:
+        return _process_code_request(request, problem_id, CodeSubmission.Mode.RUN)
+    except ExecutionProviderConfigurationError as error:
+        return Response({'detail': str(error)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+    except ExecutionProviderError as error:
+        return Response({'detail': str(error)}, status=status.HTTP_502_BAD_GATEWAY)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+@throttle_classes([CodeExecutionThrottle])
+def run_custom_problem_code(request, problem_id):
+    try:
+        return _process_code_request(request, problem_id, CodeSubmission.Mode.CUSTOM)
+    except ExecutionProviderConfigurationError as error:
+        return Response({'detail': str(error)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+    except ExecutionProviderError as error:
+        return Response({'detail': str(error)}, status=status.HTTP_502_BAD_GATEWAY)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+@throttle_classes([CodeExecutionThrottle])
+def submit_problem_code(request, problem_id):
+    try:
+        return _process_code_request(request, problem_id, CodeSubmission.Mode.SUBMIT)
+    except ExecutionProviderConfigurationError as error:
+        return Response({'detail': str(error)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+    except ExecutionProviderError as error:
+        return Response({'detail': str(error)}, status=status.HTTP_502_BAD_GATEWAY)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def problem_code_submissions(request, problem_id):
+    if not Problem.objects.filter(pk=problem_id).exists():
+        return Response({'detail': 'Problem not found.'}, status=status.HTTP_404_NOT_FOUND)
+    submissions = CodeSubmission.objects.filter(
+        user=request.user,
+        problem_id=problem_id,
+    )[:50]
+    return Response(CodeSubmissionSerializer(submissions, many=True).data)
 
 
 @api_view(['GET'])
