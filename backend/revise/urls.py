@@ -3,6 +3,10 @@ from . import views
 
 urlpatterns = [
     path('home/', views.home, name='home'),
+    path('patterns/', views.pattern_list, name='pattern-list'),
+    path('patterns/progress/', views.pattern_progress, name='pattern-progress'),
+    path('patterns/<slug:slug>/problems/', views.pattern_problems, name='pattern-problems'),
+    path('patterns/<slug:slug>/', views.pattern_detail, name='pattern-detail'),
     path('problems/tracked/', views.tracked_problems, name='tracked-problems'),
     path('problems/revision-sheet/', views.generate_revision_sheet, name='generate-revision-sheet'),
     path('problems/tracked/<int:progress_id>/', views.untrack_problem, name='untrack-problem'),
@@ -46,5 +50,6 @@ urlpatterns = [
     path('analytics/recommendations/', views.recommendations, name='analytics-recommendations'),
     path('analytics/activity-heatmap/', views.activity_heatmap, name='activity-heatmap'),
     path('analytics/confidence-trend/', views.confidence_trend, name='confidence-trend'),
+    path('problems/<int:problem_id>/detail/', views.problem_detail, name='problem-detail'),
     path('problems/<int:problem_id>/solve/', views.mark_problem_solved, name='mark-problem-solved'),
 ]

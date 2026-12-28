@@ -16,6 +16,7 @@ import {
   SimpleRoutePage,
 } from './RoutePages.jsx'
 import { ProfilePage, SettingsPage } from './UserPages.jsx'
+import { PatternDetailPage, PatternsPage } from './Patterns.jsx'
 
 const AnalyticsPage = lazy(() => import('./AnalyticsPage.jsx'))
 const DashboardOverview = lazy(() => import('./DashboardOverview.jsx'))
@@ -485,6 +486,8 @@ function AppRoutes({ theme, onToggleTheme, onThemeChange }) {
             <Route element={<Dashboard />} path="/dashboard" />
             <Route element={<ProblemsPage />} path="/problems" />
             <Route element={<ProblemDetailPage />} path="/problems/:id" />
+            <Route element={<PatternsPage />} path="/patterns" />
+            <Route element={<PatternDetailPage />} path="/patterns/:slug" />
             <Route element={<SheetExplorer />} path="/sheets" />
             <Route element={<SheetDetailRoute />} path="/sheets/:slug" />
             <Route element={<SimpleRoutePage description="The import route is ready, but the current backend does not expose a LeetCode authorization or sync endpoint yet." eyebrow="PROBLEM INGESTION" title="LeetCode sync" />} path="/import/leetcode" />

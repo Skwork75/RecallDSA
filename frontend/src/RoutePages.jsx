@@ -343,17 +343,16 @@ async function downloadRevisionSheet(problems) {
 
 export function ProblemDetailPage() {
   const { id } = useParams()
-  const { data, loading, error } = useRequest('/api/problems/tracked/')
-  const entry = data?.find(({ problem }) => String(problem.id) === id)
+  const { data: problem, loading, error } = useRequest(`/api/problems/${id}/detail/`)
 
   return (
     <main className="route-page">
-      <Link className="back-link" to="/problems">← All problems</Link>
+      <Link className="back-link" to="/patterns">← Patterns</Link>
       {loading && <div className="empty-state">Loading problem...</div>}
       {error && <div className="empty-state error-state" role="alert">{error}</div>}
-      {!loading && !error && !entry && <div className="empty-state">This problem isn’t in your reviewed problem list.</div>}
-      {entry && <PageHeading eyebrow={entry.problem.pattern?.p_name || 'PROBLEM'} title={entry.problem.title} description={`${entry.problem.difficulty} · LeetCode #${entry.problem.leetcode_id}`} />}
-      {entry?.problem.link && <a className="primary-button" href={entry.problem.link} rel="noreferrer" target="_blank">Open on LeetCode ↗</a>}
+      {!loading && !error && !problem && <div className="empty-state">This problem could not be found.</div>}
+      {problem && <PageHeading eyebrow={problem.pattern?.p_name || 'PROBLEM'} title={problem.title} description={`${problem.difficulty} · LeetCode #${problem.leetcode_id} · ${problem.is_solved ? 'Solved' : 'Unsolved'}`} />}
+      {problem?.link && <a className="primary-button" href={problem.link} rel="noreferrer" target="_blank">Open on LeetCode ↗</a>}
     </main>
   )
 }

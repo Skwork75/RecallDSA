@@ -107,8 +107,227 @@ def home(request):
         return Response(ProblemSerializer(problem).data, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
 
     questions = Problem.objects.select_related('pattern').prefetch_related('patterns').all()
-    serializer = ProblemSerializer(questions, many=True)
+    pattern_values = request.query_params.get('patterns') or request.query_params.get('pattern')
+    if pattern_values:
+        pattern_slugs = [value.strip() for value in pattern_values.split(',') if value.strip()]
+        questions = questions.filter(
+            Q(pattern__slug__in=pattern_slugs) | Q(patterns__slug__in=pattern_slugs)
+        ).distinct()
+
+    difficulty = request.query_params.get('difficulty')
+    if difficulty:
+        questions = questions.filter(difficulty__iexact=difficulty)
+
+    search = request.query_params.get('search') or request.query_params.get('title')
+    if search:
+        questions = questions.filter(title__icontains=search.strip())
+
+    source = request.query_params.get('source')
+    if source:
+        if source.lower() == 'leetcode':
+            questions = questions.filter(link__icontains='leetcode')
+        elif source.lower() in ('manual', 'other'):
+            questions = questions.exclude(link__icontains='leetcode')
+
+    if request.user.is_authenticated:
+        solved_rows = UserProblem.objects.filter(user=request.user, problem=OuterRef('pk'), solved=True)
+        questions = questions.annotate(is_solved=Exists(solved_rows))
+        status_filter = request.query_params.get('status') or request.query_params.get('solved')
+        if status_filter:
+            normalized = status_filter.lower()
+            if normalized in ('solved', 'true', '1'):
+                questions = questions.filter(is_solved=True)
+            elif normalized in ('unsolved', 'false', '0'):
+                questions = questions.filter(is_solved=False)
+    elif (request.query_params.get('status') or request.query_params.get('solved')):
+        return Response({'detail': 'Authentication is required to filter solved status.'}, status=status.HTTP_401_UNAUTHORIZED)
+
+    page = request.query_params.get('page')
+    if page:
+        try:
+            page_number = int(page)
+            page_size = min(max(int(request.query_params.get('page_size', 20)), 1), 100)
+        except (TypeError, ValueError):
+            return Response({'detail': 'page and page_size must be integers.'}, status=status.HTTP_400_BAD_REQUEST)
+        from django.core.paginator import Paginator
+        paginator = Paginator(questions.order_by('id'), page_size)
+        if page_number < 1 or page_number > paginator.num_pages:
+            return Response({'detail': 'Page is out of range.'}, status=status.HTTP_404_NOT_FOUND)
+        page_obj = paginator.get_page(page_number)
+        return Response({
+            'count': paginator.count,
+            'next': page_obj.has_next(),
+            'previous': page_obj.has_previous(),
+            'results': ProblemSerializer(page_obj.object_list, many=True, context={'request': request}).data,
+        })
+
+    serializer = ProblemSerializer(questions.order_by('id'), many=True, context={'request': request})
     return Response(serializer.data)
+
+
+def _pattern_problem_queryset(pattern):
+    return Problem.objects.filter(
+        Q(pattern=pattern) | Q(patterns=pattern)
+    ).distinct()
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def pattern_list(request):
+    search = (request.query_params.get('search') or '').strip()
+    patterns = Pattern.objects.all().order_by('category', 'p_name')
+    if search:
+        patterns = patterns.filter(
+            Q(p_name__icontains=search)
+            | Q(category__icontains=search)
+            | Q(description__icontains=search)
+        )
+
+    user = request.user if request.user.is_authenticated else None
+    data = []
+    for pattern in patterns:
+        problems = _pattern_problem_queryset(pattern)
+        total = problems.count()
+        solved = 0
+        if user:
+            solved = UserProblem.objects.filter(
+                user=user,
+                problem__in=problems,
+                solved=True,
+            ).values('problem').distinct().count()
+        distribution = {
+            row['difficulty']: row['count']
+            for row in problems.values('difficulty').annotate(count=Count('id'))
+        }
+        data.append({
+            **PatternSerializer(pattern).data,
+            'name': pattern.p_name,
+            'total_questions': total,
+            'solved_questions': solved,
+            'progress_percentage': round((solved / total * 100), 1) if total else 0,
+            'difficulty_distribution': distribution,
+        })
+    return Response(data)
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def pattern_detail(request, slug):
+    pattern = Pattern.objects.filter(slug=slug).first()
+    if pattern is None:
+        return Response({'detail': 'Pattern not found.'}, status=status.HTTP_404_NOT_FOUND)
+    problems = _pattern_problem_queryset(pattern)
+    total = problems.count()
+    solved = 0
+    if request.user.is_authenticated:
+        solved = UserProblem.objects.filter(
+            user=request.user,
+            problem__in=problems,
+            solved=True,
+        ).values('problem').distinct().count()
+    distribution = {
+        row['difficulty']: row['count']
+        for row in problems.values('difficulty').annotate(count=Count('id'))
+    }
+    return Response({
+        **PatternSerializer(pattern).data,
+        'name': pattern.p_name,
+        'total_questions': total,
+        'solved_questions': solved,
+        'progress_percentage': round((solved / total * 100), 1) if total else 0,
+        'difficulty_distribution': distribution,
+    })
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def pattern_problems(request, slug):
+    pattern = Pattern.objects.filter(slug=slug).first()
+    if pattern is None:
+        return Response({'detail': 'Pattern not found.'}, status=status.HTTP_404_NOT_FOUND)
+    problems = _pattern_problem_queryset(pattern).select_related('pattern').prefetch_related('patterns')
+    difficulty = request.query_params.get('difficulty')
+    if difficulty:
+        problems = problems.filter(difficulty__iexact=difficulty)
+    search = request.query_params.get('search') or request.query_params.get('title')
+    if search:
+        problems = problems.filter(title__icontains=search.strip())
+    if request.user.is_authenticated:
+        solved_rows = UserProblem.objects.filter(user=request.user, problem=OuterRef('pk'), solved=True)
+        problems = problems.annotate(is_solved=Exists(solved_rows))
+        status_filter = request.query_params.get('status') or request.query_params.get('solved')
+        if status_filter:
+            normalized = status_filter.lower()
+            if normalized in ('solved', 'true', '1'):
+                problems = problems.filter(is_solved=True)
+            elif normalized in ('unsolved', 'false', '0'):
+                problems = problems.filter(is_solved=False)
+    elif (request.query_params.get('status') or request.query_params.get('solved')):
+        return Response({'detail': 'Authentication is required to filter solved status.'}, status=status.HTTP_401_UNAUTHORIZED)
+
+    problems = problems.order_by('difficulty', 'title')
+    try:
+        page_number = int(request.query_params.get('page', 1))
+        page_size = min(max(int(request.query_params.get('page_size', 20)), 1), 100)
+    except (TypeError, ValueError):
+        return Response({'detail': 'page and page_size must be integers.'}, status=status.HTTP_400_BAD_REQUEST)
+    from django.core.paginator import Paginator
+    paginator = Paginator(problems, page_size)
+    if page_number < 1 or page_number > paginator.num_pages:
+        return Response({'detail': 'Page is out of range.'}, status=status.HTTP_404_NOT_FOUND)
+    page_obj = paginator.get_page(page_number)
+    return Response({
+        'count': paginator.count,
+        'next': page_obj.has_next(),
+        'previous': page_obj.has_previous(),
+        'results': ProblemSerializer(page_obj.object_list, many=True, context={'request': request}).data,
+    })
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def pattern_progress(request):
+    data = []
+    for pattern in Pattern.objects.all().order_by('category', 'p_name'):
+        problems = _pattern_problem_queryset(pattern)
+        total = problems.count()
+        solved = UserProblem.objects.filter(
+            user=request.user,
+            problem__in=problems,
+            solved=True,
+        ).values('problem').distinct().count()
+        data.append({
+            'id': pattern.id,
+            'name': pattern.p_name,
+            'slug': pattern.slug,
+            'category': pattern.category,
+            'total_questions': total,
+            'solved_questions': solved,
+            'progress_percentage': round((solved / total * 100), 1) if total else 0,
+        })
+    overall_total = Problem.objects.count()
+    overall_solved = UserProblem.objects.filter(user=request.user, solved=True).values('problem').distinct().count()
+    return Response({
+        'patterns': data,
+        'total_patterns': Pattern.objects.count(),
+        'total_questions': overall_total,
+        'problems_completed': overall_solved,
+        'overall_progress_percentage': round((overall_solved / overall_total * 100), 1) if overall_total else 0,
+    })
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def problem_detail(request, problem_id):
+    problem = Problem.objects.filter(id=problem_id).select_related('pattern').prefetch_related('patterns').first()
+    if problem is None:
+        return Response({'detail': 'Problem not found.'}, status=status.HTTP_404_NOT_FOUND)
+    if request.user.is_authenticated:
+        solved_rows = UserProblem.objects.filter(user=request.user, problem=problem, solved=True)
+        problem.is_solved = solved_rows.exists()
+    else:
+        problem.is_solved = False
+    return Response(ProblemSerializer(problem, context={'request': request}).data)
 
 
 @api_view(['GET'])
@@ -1756,10 +1975,22 @@ def mark_problem_solved(request, problem_id):
             status=status.HTTP_400_BAD_REQUEST,
         )
 
+    solved = request.data.get('solved', True)
+    if solved not in (True, False):
+        return Response(
+            {'detail': 'solved must be true or false.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
     progress, _ = UserProblem.objects.get_or_create(
         user=request.user,
         problem=problem,
     )
+
+    if not solved:
+        progress.solved = False
+        progress.save(update_fields=['solved'])
+        return Response(UserProblemSerializer(progress).data, status=status.HTTP_200_OK)
 
     reviewed_at = timezone.now()
     scheduled_for = progress.next_revision if progress.revision_count else None

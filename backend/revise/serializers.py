@@ -145,16 +145,28 @@ class SolvedSerializer(serializers.ModelSerializer):
 class PatternSerializer(serializers.ModelSerializer):
     class Meta:
         model = Pattern
-        fields = ['id', 'p_name']
+        fields = [
+            'id', 'p_name', 'slug', 'category', 'description', 'explanation',
+            'when_to_use', 'key_techniques', 'example_problem',
+        ]
 
 
 class ProblemSerializer(serializers.ModelSerializer):
     pattern = PatternSerializer(read_only=True)
     patterns = PatternSerializer(read_only=True, many=True)
+    is_solved = serializers.SerializerMethodField()
 
     class Meta:
         model = Problem
-        fields = ['id', 'slug', 'title', 'leetcode_id', 'link', 'difficulty', 'pattern', 'patterns', 'description', 'created_at']
+        fields = ['id', 'slug', 'title', 'leetcode_id', 'link', 'difficulty', 'pattern', 'patterns', 'description', 'is_solved', 'created_at']
+
+    def get_is_solved(self, problem):
+        if hasattr(problem, 'is_solved'):
+            return bool(problem.is_solved)
+        request = self.context.get('request')
+        if not request or not request.user.is_authenticated:
+            return False
+        return UserProblem.objects.filter(user=request.user, problem=problem, solved=True).exists()
 
 
 class UserProblemProgressSerializer(serializers.ModelSerializer):

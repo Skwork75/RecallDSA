@@ -15,9 +15,32 @@ class Solved(models.Model):
 
 class Pattern(models.Model):
     p_name = models.CharField(max_length=100)
+    slug = models.SlugField(max_length=120, unique=False, blank=True)
+    category = models.CharField(max_length=100, blank=True, default='')
+    description = models.TextField(blank=True, default='')
+    explanation = models.TextField(blank=True, default='')
+    when_to_use = models.TextField(blank=True, default='')
+    key_techniques = models.JSONField(blank=True, default=list)
+    example_problem = models.CharField(max_length=255, blank=True, default='')
+
+    def save(self, *args, **kwargs):
+        if not self.slug:
+            base_slug = slugify(self.p_name) or 'dsa-pattern'
+            unique_slug = base_slug
+            counter = 1
+            while Pattern.objects.filter(slug=unique_slug).exclude(pk=self.pk).exists():
+                unique_slug = f'{base_slug}-{counter}'
+                counter += 1
+            self.slug = unique_slug
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return self.p_name
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['slug'], name='unique_pattern_slug'),
+        ]
 
 
 class Problem(models.Model):
