@@ -14,6 +14,7 @@ from .serializers import (
     AssessmentProblemSerializer,
     ActivityHeatmapDaySerializer,
     ConfidenceTrendDaySerializer,
+    PatternSerializer,
     ProblemSerializer,
     PatternStrengthResponseSerializer,
     RecommendationSerializer,

@@ -26,6 +26,29 @@ from .sm2 import calculate_next_review
 from .integrations import parse_leetcode_url
 
 
+class PatternExplorerApiTests(APITestCase):
+	def test_pattern_list_returns_pattern_metadata_and_counts(self):
+		pattern = Pattern.objects.create(
+			p_name='Pattern Explorer Endpoint Test',
+			category='Test Patterns',
+		)
+		problem = Problem.objects.create(
+			title='Pattern Explorer Endpoint Problem',
+			leetcode_id=2147483000,
+			link='https://leetcode.com/problems/pattern-explorer-endpoint-problem/',
+			difficulty='Easy',
+		)
+		problem.patterns.add(pattern)
+
+		response = self.client.get('/api/patterns/')
+
+		self.assertEqual(response.status_code, 200)
+		pattern_data = next(item for item in response.json() if item['id'] == pattern.id)
+		self.assertEqual(pattern_data['name'], pattern.p_name)
+		self.assertEqual(pattern_data['total_questions'], 1)
+		self.assertEqual(pattern_data['difficulty_distribution'], {'Easy': 1})
+
+
 class RevisionSheetGenerationTests(APITestCase):
 	def setUp(self):
 		cache.clear()
