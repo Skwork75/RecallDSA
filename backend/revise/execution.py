@@ -1,9 +1,7 @@
 import base64
 import json
 import logging
-import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 from django.conf import settings
@@ -23,11 +21,10 @@ class ExecutionProviderError(Exception):
     pass
 
 
-def build_runner_source(source_code, execution_config, input_data):
+def build_runner_source(source_code, execution_config):
     payload = {
         'source': base64.b64encode(source_code.encode('utf-8')).decode('ascii'),
         'config': execution_config,
-        'input': input_data,
     }
     return f'''
 import base64
@@ -40,7 +37,8 @@ import traceback
 _payload = json.loads({json.dumps(json.dumps(payload, ensure_ascii=False))})
 _source = base64.b64decode(_payload["source"]).decode("utf-8")
 _namespace = {{"__name__": "__main__"}}
-_captured = io.StringIO()
+_captured_stdout = io.StringIO()
+_captured_stderr = io.StringIO()
 
 class TreeNode:
     def __init__(self, val=0, left=None, right=None):
@@ -94,19 +92,20 @@ def _jsonable(value):
     raise TypeError("The solution returned a value that cannot be represented as JSON.")
 
 def _emit(value):
-    print({json.dumps(RESULT_MARKER)} + json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+    print({json.dumps(RESULT_MARKER)} + json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")))
 
 try:
     compile(_source, "<solution>", "exec")
     _config = _payload["config"]
-    _input = _payload["input"]
     _mode = _config.get("mode")
+    _raw_input = sys.stdin.read()
+    _input = _raw_input if _mode == "stdio" else json.loads(_raw_input or "null")
     if _mode == "stdio":
         sys.stdin = io.StringIO(_input if isinstance(_input, str) else json.dumps(_input))
-    with contextlib.redirect_stdout(_captured), contextlib.redirect_stderr(_captured):
+    with contextlib.redirect_stdout(_captured_stdout), contextlib.redirect_stderr(_captured_stderr):
         exec(compile(_source, "<solution>", "exec"), _namespace)
         if _mode == "stdio":
-            _result = _captured.getvalue()
+            _result = " ".join(_captured_stdout.getvalue().split())
         elif _mode == "design":
             _class = _namespace[_config["class_name"]]
             _operations = _input["operations"]
@@ -140,9 +139,10 @@ try:
             _instance = _namespace[_class_name]() if _class_name else None
             _callable = getattr(_instance, _config["function_name"]) if _instance is not None else _namespace[_config["function_name"]]
             _result = _jsonable(_callable(*_args, **_kwargs))
-    _emit({{"result": _result, "stdout": _captured.getvalue()[:4000]}})
+    _emit({{"result": _result}})
 except SyntaxError as _error:
     _emit({{"error": {{"type": "SyntaxError", "message": _error.msg, "line": _error.lineno}}}})
+    sys.exit(1)
 except Exception as _error:
     _frames = traceback.extract_tb(sys.exc_info()[2])
     _solution_frame = next((frame for frame in reversed(_frames) if frame.filename == "<solution>"), None)
@@ -151,118 +151,218 @@ except Exception as _error:
         "message": str(_error)[:1000],
         "line": _solution_frame.lineno if _solution_frame else None
     }}}})
+    sys.exit(1)
 '''
 
 
-def _provider_headers():
-    headers = {'Content-Type': 'application/json', 'Accept': 'application/json'}
-    if settings.JUDGE0_API_KEY:
-        headers['X-Auth-Token'] = settings.JUDGE0_API_KEY
-    if settings.JUDGE0_API_HOST:
-        headers['X-RapidAPI-Host'] = settings.JUDGE0_API_HOST
-        if settings.JUDGE0_API_KEY:
-            headers['X-RapidAPI-Key'] = settings.JUDGE0_API_KEY
-    return headers
+class ExecutionProviderRateLimitError(ExecutionProviderError):
+    def __init__(self, message, retry_after=None):
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
-def _decode_provider_field(value):
-    if not value:
-        return ''
+PROVIDER_URL = 'https://api.onlinecompiler.io'
+COMPILER_ID = 'python-3.14'
+MAX_TESTS_PER_REQUEST = 32
+PROVIDER_RESPONSE_LIMIT = 4 * 1024 * 1024
+
+
+def _require_api_key():
+    if not settings.ONLINECOMPILER_API_KEY:
+        raise ExecutionProviderConfigurationError(
+            'Python execution is not configured. Set ONLINECOMPILER_API_KEY in backend/.env.'
+        )
+
+
+def _provider_request(path, payload, timeout):
+    _require_api_key()
+    data = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+    request = Request(
+        f'{PROVIDER_URL}{path}',
+        data=data,
+        headers={
+            'Authorization': settings.ONLINECOMPILER_API_KEY,
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+        },
+        method='POST',
+    )
     try:
-        return base64.b64decode(value).decode('utf-8', errors='replace')
-    except (ValueError, TypeError):
-        return str(value)
-
-
-def _provider_request(url, method='GET', payload=None):
-    data = json.dumps(payload).encode('utf-8') if payload is not None else None
-    request = Request(url, data=data, headers=_provider_headers(), method=method)
-    try:
-        with urlopen(request, timeout=6) as response:
-            return json.loads(response.read(256 * 1024).decode('utf-8'))
+        with urlopen(request, timeout=timeout) as response:
+            response_data = response.read(PROVIDER_RESPONSE_LIMIT + 1)
     except HTTPError as error:
-        logger.warning('Judge0 request failed with HTTP status %s.', error.code)
-        raise ExecutionProviderError('The code execution provider rejected the request.') from error
-    except (URLError, TimeoutError) as error:
-        logger.warning('Judge0 is unavailable: %s', type(error).__name__)
-        raise ExecutionProviderError('The code execution provider is unavailable. Please try again.') from error
+        if error.code in (401, 403, 404):
+            logger.warning('OnlineCompiler rejected the configured API key with HTTP %s.', error.code)
+            raise ExecutionProviderConfigurationError(
+                'OnlineCompiler rejected the API key. Verify ONLINECOMPILER_API_KEY.'
+            ) from error
+        if error.code == 429:
+            raw_retry_after = error.headers.get('Retry-After') if error.headers else None
+            retry_after = int(raw_retry_after) if raw_retry_after and raw_retry_after.isdigit() else None
+            raise ExecutionProviderRateLimitError(
+                'OnlineCompiler rate limit reached. Wait before trying again.',
+                retry_after=retry_after,
+            ) from error
+        if error.code >= 500:
+            logger.warning('OnlineCompiler returned HTTP %s.', error.code)
+            raise ExecutionProviderError('OnlineCompiler is temporarily unavailable. Please try again.') from error
+        logger.warning('OnlineCompiler rejected a request with HTTP %s.', error.code)
+        raise ExecutionProviderError(
+            f'OnlineCompiler rejected the execution request (HTTP {error.code}).'
+        ) from error
+    except (URLError, TimeoutError, OSError) as error:
+        logger.warning('OnlineCompiler request failed: %s', type(error).__name__)
+        raise ExecutionProviderError(
+            'OnlineCompiler could not be reached in time. Please try again.'
+        ) from error
+
+    if len(response_data) > PROVIDER_RESPONSE_LIMIT:
+        raise ExecutionProviderError('OnlineCompiler returned an oversized response.')
+    try:
+        result = json.loads(response_data.decode('utf-8'))
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise ExecutionProviderError('The code execution provider returned an invalid response.') from error
+        raise ExecutionProviderError('OnlineCompiler returned an invalid response.') from error
+    if not isinstance(result, dict):
+        raise ExecutionProviderError('OnlineCompiler returned an invalid response.')
+    if result.get('error') and not any(key in result for key in ('status', 'tests', 'output')):
+        raise ExecutionProviderError('OnlineCompiler could not process the execution request.')
+    return result
+
+
+def _input_text(input_data, mode):
+    if mode == 'stdio':
+        return input_data if isinstance(input_data, str) else json.dumps(input_data, ensure_ascii=False)
+    return json.dumps(input_data, ensure_ascii=False, separators=(',', ':'))
+
+
+def _expected_runner_output(expected_output, mode):
+    if mode == 'stdio':
+        expected_output = expected_output if isinstance(expected_output, str) else json.dumps(
+            expected_output, ensure_ascii=False
+        )
+        expected_output = ' '.join(expected_output.split())
+    return RESULT_MARKER + json.dumps(
+        {'result': expected_output},
+        sort_keys=True,
+        separators=(',', ':'),
+        ensure_ascii=False,
+    ) + '\n'
+
+
+def _time_limit():
+    return min(max(float(settings.ONLINECOMPILER_TIME_LIMIT), 0.5), 3)
+
+
+def _memory_limit():
+    return min(max(int(settings.ONLINECOMPILER_MEMORY_LIMIT_MB), 16), 512)
+
+
+def _time_in_ms(value):
+    try:
+        return int(float(value) * 1000) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _memory_in_kb(value):
+    try:
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _sync_status(result):
+    if result.get('exit_code') == 124 or result.get('status') == 'timeout':
+        return 'time_limit_exceeded'
+    if result.get('exit_code') == 137:
+        return 'memory_limit_exceeded'
+    if result.get('status') == 'success' and result.get('exit_code') == 0:
+        return 'completed'
+    return 'runtime_error' if result.get('exit_code') not in (None, 0) else 'execution_error'
 
 
 def execute_python(source_code, execution_config, input_data):
-    provider_url = settings.JUDGE0_API_URL
-    if not provider_url:
-        raise ExecutionProviderConfigurationError(
-            'Python execution is not configured. Set JUDGE0_API_URL on the backend.'
-        )
-    parsed_url = urlparse(provider_url)
-    is_local = parsed_url.hostname in ('localhost', '127.0.0.1', '::1')
-    if parsed_url.scheme != 'https' and not (parsed_url.scheme == 'http' and is_local):
-        raise ExecutionProviderConfigurationError(
-            'JUDGE0_API_URL must use HTTPS, except for a local development provider.'
-        )
-    if not parsed_url.netloc:
-        raise ExecutionProviderConfigurationError('JUDGE0_API_URL is invalid.')
-
-    source = build_runner_source(source_code, execution_config, input_data)
-    cpu_time_limit = min(max(settings.JUDGE0_CPU_TIME_LIMIT, 0.5), 3)
-    wall_time_limit = min(max(settings.JUDGE0_WALL_TIME_LIMIT, 1), 8)
-    memory_limit = min(max(settings.JUDGE0_MEMORY_LIMIT_KB, 32768), 262144)
-    submission = _provider_request(
-        f'{provider_url}/submissions?base64_encoded=true&wait=false',
-        method='POST',
-        payload={
-            'language_id': settings.JUDGE0_PYTHON_LANGUAGE_ID,
-            'source_code': base64.b64encode(source.encode('utf-8')).decode('ascii'),
-            'stdin': '',
-            'cpu_time_limit': cpu_time_limit,
-            'wall_time_limit': wall_time_limit,
-            'memory_limit': memory_limit,
-            'enable_network': False,
+    mode = execution_config.get('mode')
+    source = build_runner_source(source_code, execution_config)
+    result = _provider_request(
+        '/api/run-code-sync/',
+        {
+            'compiler': COMPILER_ID,
+            'code': source,
+            'input': _input_text(input_data, mode),
+            'time_limit': _time_limit(),
+            'memory_limit': _memory_limit(),
         },
+        timeout=20,
     )
-    token = submission.get('token') if isinstance(submission, dict) else None
-    if not isinstance(token, str) or not token:
-        raise ExecutionProviderError('The code execution provider did not return a job token.')
-
-    deadline = time.monotonic() + 15
-    result = submission
-    while time.monotonic() < deadline:
-        result = _provider_request(
-            f'{provider_url}/submissions/{token}?base64_encoded=true&fields=status,stdout,stderr,compile_output,message,time,memory',
-        )
-        status_data = result.get('status') if isinstance(result, dict) else None
-        status_id = status_data.get('id') if isinstance(status_data, dict) else None
-        if status_id not in (1, 2):
-            break
-        time.sleep(0.2)
-    else:
-        return {'status': 'time_limit_exceeded', 'stdout': '', 'stderr': 'The provider execution deadline was exceeded.', 'runtime_ms': None, 'memory_kb': None}
-
-    status_data = result.get('status') if isinstance(result, dict) else None
-    status_id = status_data.get('id') if isinstance(status_data, dict) else None
-    status_map = {
-        3: 'completed',
-        4: 'wrong_answer',
-        5: 'time_limit_exceeded',
-        6: 'syntax_error',
-        7: 'runtime_error',
-        8: 'runtime_error',
-        9: 'runtime_error',
-        10: 'memory_limit_exceeded',
-        11: 'runtime_error',
-        12: 'runtime_error',
-        13: 'execution_error',
-        14: 'execution_error',
-    }
-    provider_status = status_map.get(status_id, 'execution_error')
+    output = result.get('output') if isinstance(result.get('output'), str) else ''
+    error = result.get('error') if isinstance(result.get('error'), str) else ''
+    provider_status = _sync_status(result)
+    if RESULT_MARKER in output and provider_status == 'runtime_error':
+        provider_status = 'completed'
+    message = {
+        'time_limit_exceeded': 'Execution exceeded the allowed time limit.',
+        'memory_limit_exceeded': 'Execution exceeded the allowed memory limit.',
+        'execution_error': 'OnlineCompiler could not execute this program.',
+    }.get(provider_status, error or result.get('status', ''))
     return {
         'status': provider_status,
-        'stdout': _decode_provider_field(result.get('stdout')),
-        'stderr': _decode_provider_field(result.get('stderr')),
-        'compile_output': _decode_provider_field(result.get('compile_output')),
-        'message': _decode_provider_field(result.get('message')),
-        'runtime_ms': int(float(result['time']) * 1000) if result.get('time') else None,
-        'memory_kb': result.get('memory') if isinstance(result.get('memory'), int) else None,
+        'stdout': output,
+        'stderr': error,
+        'message': message,
+        'runtime_ms': _time_in_ms(result.get('time')),
+        'memory_kb': _memory_in_kb(result.get('memory')),
+        'exit_code': result.get('exit_code'),
     }
+
+
+def execute_python_tests(source_code, execution_config, test_cases):
+    _require_api_key()
+    if not test_cases:
+        raise ExecutionProviderError('At least one test case is required for judging.')
+    mode = execution_config.get('mode')
+    source = build_runner_source(source_code, execution_config)
+    all_results = []
+    for offset in range(0, len(test_cases), MAX_TESTS_PER_REQUEST):
+        cases = test_cases[offset:offset + MAX_TESTS_PER_REQUEST]
+        provider_tests = [
+            {
+                'input': _input_text(test_case['input_data'], mode),
+                'expected_output': _expected_runner_output(test_case['expected_output'], mode),
+                'hidden': bool(test_case.get('is_hidden')),
+            }
+            for test_case in cases
+        ]
+        result = _provider_request(
+            '/api/run-tests/',
+            {
+                'compiler': COMPILER_ID,
+                'code': source,
+                'tests': provider_tests,
+                'time_limit': _time_limit(),
+                'memory_limit': _memory_limit(),
+                'checker': 'exact',
+                'stop_on_failure': False,
+            },
+            timeout=70,
+        )
+        if result.get('verdict') == 'incomplete':
+            raise ExecutionProviderError(
+                'OnlineCompiler could not start every test. Retry the submission.'
+            )
+        provider_results = result.get('tests')
+        if not isinstance(provider_results, list) or len(provider_results) != len(cases):
+            raise ExecutionProviderError('OnlineCompiler returned an incomplete test result.')
+        for provider_result in provider_results:
+            if not isinstance(provider_result, dict):
+                raise ExecutionProviderError('OnlineCompiler returned an invalid test result.')
+            all_results.append({
+                'status': provider_result.get('verdict', 'internal_error'),
+                'output': provider_result.get('output', ''),
+                'error': provider_result.get('error', ''),
+                'runtime_ms': _time_in_ms(provider_result.get('time')),
+                'memory_kb': _memory_in_kb(provider_result.get('memory')),
+                'exit_code': provider_result.get('exit_code'),
+                'truncated': bool(provider_result.get('truncated')),
+            })
+    return all_results

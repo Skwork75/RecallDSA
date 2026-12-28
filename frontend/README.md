@@ -14,20 +14,22 @@ require HTTPS in production (localhost is supported for development).
 ## Python problem editor
 
 The problem workspace at `/problems/<problem-id>/code` uses Monaco and sends
-execution requests to the authenticated Django API. Django must be configured
-with an isolated Judge0-compatible service; user code is never executed by the
-Django process. Set these variables in `backend/.env` (keep provider secrets
-out of the frontend):
+execution requests to the authenticated Django API. Django forwards Python
+source to OnlineCompiler.io's isolated sandbox; it never executes submissions
+itself. Put the API key from the OnlineCompiler.io dashboard in
+`backend/.env`:
 
 ```text
-JUDGE0_API_URL=https://your-judge0-host
-JUDGE0_API_KEY=your-provider-key
-JUDGE0_API_HOST=your-rapidapi-host
+ONLINECOMPILER_API_KEY=your-api-key
 ```
 
-`JUDGE0_API_KEY` and `JUDGE0_API_HOST` are optional for a self-hosted service.
-Use a trusted HTTPS Judge0 deployment; the backend caps CPU time, wall time,
-and memory and disables network access for submissions.
+Keep this key on the backend; never commit it or put it in frontend
+environment variables. Restart Django after changing `backend/.env`. The
+backend uses `python-3.14`, calls `/api/run-code-sync/` for custom input and
+`/api/run-tests/` for sample runs and full submissions. Per-run limits can be
+adjusted with `ONLINECOMPILER_TIME_LIMIT` and
+`ONLINECOMPILER_MEMORY_LIMIT_MB`; server-side caps keep the configured values
+within safe bounds.
 
 After applying backend migrations, seed the existing catalog's Python
 signatures and test cases:

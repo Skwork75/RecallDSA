@@ -41,8 +41,8 @@
 .code-custom-input button { align-self: flex-start; white-space: nowrap; }
 .code-overall-result, .code-case-result > div:first-child { align-items: center; display: flex; justify-content: space-between; }
 .code-overall-result { border-radius: 7px; margin-bottom: 9px; padding: 9px 11px; }
-.code-overall-result.accepted { background: color-mix(in srgb, var(--status-success) 14%, var(--bg-secondary)); color: var(--status-success); }
-.code-overall-result:not(.accepted) { background: color-mix(in srgb, var(--status-danger) 12%, var(--bg-secondary)); color: var(--status-danger); }
+.code-overall-result.accepted, .code-overall-result.samples_passed, .code-overall-result.executed { background: color-mix(in srgb, var(--status-success) 14%, var(--bg-secondary)); color: var(--status-success); }
+.code-overall-result:not(.accepted):not(.samples_passed):not(.executed) { background: color-mix(in srgb, var(--status-danger) 12%, var(--bg-secondary)); color: var(--status-danger); }
 .code-overall-result span, .code-case-result > div:first-child span { font-size: 10px; }
 .code-case-result { border: 1px solid var(--border-primary); border-radius: 7px; margin: 7px 0; padding: 10px; }
 .code-case-result > div:first-child strong { font-size: 11px; }

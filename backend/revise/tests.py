@@ -27,7 +27,14 @@ from .models import (
 from .services import generate_milestone_assessments, generate_weekly_assessment
 from .sm2 import calculate_next_review
 from .integrations import parse_leetcode_url
-from .execution import build_runner_source
+from .execution import (
+	ExecutionProviderConfigurationError,
+	ExecutionProviderError,
+	ExecutionProviderRateLimitError,
+	_provider_request,
+	build_runner_source,
+	execute_python_tests,
+)
 
 
 class PatternExplorerApiTests(APITestCase):
@@ -135,7 +142,7 @@ class CodeEditorApiTests(APITestCase):
 		self.assertEqual(response.status_code, 409)
 		self.assertIn('not ready for submission', response.json()['detail'])
 
-	@override_settings(JUDGE0_API_URL='')
+	@override_settings(ONLINECOMPILER_API_KEY='')
 	def test_runner_reports_missing_provider_configuration(self):
 		response = self.client.post(
 			f'/api/problems/{self.problem.id}/run/',
@@ -144,13 +151,13 @@ class CodeEditorApiTests(APITestCase):
 		)
 
 		self.assertEqual(response.status_code, 503)
-		self.assertIn('JUDGE0_API_URL', response.json()['detail'])
+		self.assertIn('ONLINECOMPILER_API_KEY', response.json()['detail'])
 
-	@patch('revise.views.execute_python')
-	def test_sample_run_is_not_reported_as_full_acceptance(self, execute_python):
-		execute_python.side_effect = [
-			{'status': 'completed', 'stdout': '__RECALLDSA_RESULT__:{"result":1}', 'runtime_ms': 1, 'memory_kb': 512},
-			{'status': 'completed', 'stdout': '__RECALLDSA_RESULT__:{"result":2}', 'runtime_ms': 1, 'memory_kb': 512},
+	@patch('revise.views.execute_python_tests')
+	def test_sample_run_is_not_reported_as_full_acceptance(self, execute_python_tests):
+		execute_python_tests.return_value = [
+			{'status': 'accepted', 'output': '__RECALLDSA_RESULT__:{"result":1}', 'runtime_ms': 1, 'memory_kb': 512},
+			{'status': 'accepted', 'output': '__RECALLDSA_RESULT__:{"result":2}', 'runtime_ms': 1, 'memory_kb': 512},
 		]
 
 		response = self.client.post(
@@ -163,12 +170,12 @@ class CodeEditorApiTests(APITestCase):
 		self.assertEqual(response.json()['status'], CodeSubmission.Status.SAMPLES_PASSED)
 		self.assertFalse(response.json()['all_passed'])
 
-	@patch('revise.views.execute_python')
-	def test_accepted_submission_marks_tracker_solved_without_changing_review_fields(self, execute_python):
-		execute_python.side_effect = [
-			{'status': 'completed', 'stdout': '__RECALLDSA_RESULT__:{"result":1}', 'runtime_ms': 1, 'memory_kb': 512},
-			{'status': 'completed', 'stdout': '__RECALLDSA_RESULT__:{"result":2}', 'runtime_ms': 1, 'memory_kb': 512},
-			{'status': 'completed', 'stdout': '__RECALLDSA_RESULT__:{"result":"hidden-secret-output"}', 'runtime_ms': 1, 'memory_kb': 512},
+	@patch('revise.views.execute_python_tests')
+	def test_accepted_submission_marks_tracker_solved_without_changing_review_fields(self, execute_python_tests):
+		execute_python_tests.return_value = [
+			{'status': 'accepted', 'output': '__RECALLDSA_RESULT__:{"result":1}', 'runtime_ms': 1, 'memory_kb': 512},
+			{'status': 'accepted', 'output': '__RECALLDSA_RESULT__:{"result":2}', 'runtime_ms': 1, 'memory_kb': 512},
+			{'status': 'accepted', 'output': '', 'runtime_ms': 1, 'memory_kb': 512},
 		]
 
 		response = self.client.post(
@@ -185,6 +192,123 @@ class CodeEditorApiTests(APITestCase):
 		self.assertEqual(progress.revision_count, 0)
 		self.assertIsNone(progress.confidence)
 		self.assertIsNone(progress.next_revision)
+
+	@override_settings(ONLINECOMPILER_API_KEY='test-onlinecompiler-key')
+	@patch('revise.execution.urlopen')
+	def test_onlinecompiler_run_tests_request_uses_backend_auth_and_python_314(self, provider_request):
+		provider_request.return_value = BytesIO(json.dumps({
+			'verdict': 'accepted',
+			'tests': [{
+				'verdict': 'accepted',
+				'hidden': False,
+				'output': '__RECALLDSA_RESULT__:{"result":1}',
+				'error': '',
+				'time': '0.01',
+				'memory': '1024',
+			}],
+		}).encode())
+
+		results = execute_python_tests(
+			'class Solution:\n    def solve(self, value):\n        return value',
+			self.problem.execution_config,
+			[{'input_data': [1], 'expected_output': 1, 'is_hidden': False}],
+		)
+
+		request = provider_request.call_args.args[0]
+		payload = json.loads(request.data.decode())
+		self.assertEqual(request.full_url, 'https://api.onlinecompiler.io/api/run-tests/')
+		self.assertEqual(request.get_header('Authorization'), 'test-onlinecompiler-key')
+		self.assertEqual(payload['compiler'], 'python-3.14')
+		self.assertEqual(payload['tests'][0]['input'], '[1]')
+		self.assertEqual(
+			payload['tests'][0]['expected_output'],
+			'__RECALLDSA_RESULT__:{"result":1}\n',
+		)
+		self.assertEqual(results[0]['status'], 'accepted')
+
+	def test_judged_syntax_error_preserves_visible_line_details(self):
+		from .views import _run_judged_case
+
+		outcome = _run_judged_case(
+			self.problem,
+			{
+				'status': 'runtime_error',
+				'output': '__RECALLDSA_RESULT__:{"error":{"type":"SyntaxError","message":"invalid syntax","line":2}}\n',
+				'error': '',
+				'runtime_ms': 4,
+				'memory_kb': 2048,
+			},
+			expected_output=1,
+		)
+
+		self.assertEqual(outcome['status'], 'syntax_error')
+		self.assertEqual(outcome['error']['line'], 2)
+
+	def test_hidden_judging_failure_redacts_provider_output(self):
+		from .views import _run_judged_case
+
+		outcome = _run_judged_case(
+			self.problem,
+			{
+				'status': 'wrong_answer',
+				'output': '',
+				'error': '',
+				'runtime_ms': None,
+				'memory_kb': None,
+			},
+			expected_output='hidden-secret-output',
+			is_hidden=True,
+		)
+
+		self.assertEqual(outcome['status'], 'wrong_answer')
+		self.assertNotIn('hidden-secret-output', json.dumps(outcome))
+
+	@override_settings(ONLINECOMPILER_API_KEY='test-onlinecompiler-key')
+	@patch('revise.execution.urlopen')
+	def test_provider_unauthorized_error_is_reported_as_configuration_error(self, provider_request):
+		provider_request.side_effect = HTTPError(
+			'https://api.onlinecompiler.io/api/run-code-sync/',
+			404,
+			'Invalid API key',
+			{'Content-Type': 'application/json'},
+			None,
+		)
+
+		with self.assertRaises(ExecutionProviderConfigurationError):
+			_provider_request('/api/run-code-sync/', {}, timeout=10)
+
+	@override_settings(ONLINECOMPILER_API_KEY='test-onlinecompiler-key')
+	@patch('revise.execution.urlopen', side_effect=URLError('connection refused'))
+	def test_provider_downtime_is_reported_as_execution_error(self, provider_request):
+		with self.assertRaises(ExecutionProviderError):
+			_provider_request('/api/run-code-sync/', {}, timeout=10)
+
+	@override_settings(ONLINECOMPILER_API_KEY='test-onlinecompiler-key')
+	@patch('revise.execution.urlopen')
+	def test_provider_rate_limit_preserves_retry_after(self, provider_request):
+		provider_request.side_effect = HTTPError(
+			'https://api.onlinecompiler.io/api/run-code-sync/',
+			429,
+			'Rate limited',
+			{'Retry-After': '12'},
+			None,
+		)
+
+		with self.assertRaises(ExecutionProviderRateLimitError) as raised:
+			_provider_request('/api/run-code-sync/', {}, timeout=10)
+
+		self.assertEqual(raised.exception.retry_after, 12)
+
+	@patch('revise.views.execute_python_tests', side_effect=ExecutionProviderRateLimitError('Rate limited.', 12))
+	def test_rate_limited_run_returns_retry_after_to_editor(self, execute_python_tests):
+		response = self.client.post(
+			f'/api/problems/{self.problem.id}/run/',
+			{'code': 'class Solution: pass'},
+			format='json',
+		)
+
+		self.assertEqual(response.status_code, 429)
+		self.assertEqual(response['Retry-After'], '12')
 
 	@patch('revise.views.execute_python')
 	def test_custom_execution_does_not_claim_acceptance(self, execute_python):
@@ -210,7 +334,6 @@ class CodeEditorApiTests(APITestCase):
 		runner_source = build_runner_source(
 			'class Solution:\n    def solve(self, value):\n        return value',
 			self.problem.execution_config,
-			[1],
 		)
 
 		compile(runner_source, '<judge0-runner>', 'exec')
