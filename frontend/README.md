@@ -1,6 +1,6 @@
 # RecallDSA frontend
 
-The frontend is a React single-page app served by Vite. Run `npm run dev` from
+The frontend is a React single-page app served by vite. Run `npm run dev` from
 this directory for local development and `npm run build` for a production build.
 
 ## Progressive web app
