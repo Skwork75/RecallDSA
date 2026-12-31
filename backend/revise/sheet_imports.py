@@ -1,0 +1,157 @@
+import csv
+import io
+import json
+import re
+import zipfile
+from xml.etree import ElementTree
+
+
+MAX_SHEET_UPLOAD_BYTES = 10 * 1024 * 1024
+MAX_SHEET_ROWS = 500
+SUPPORTED_SHEET_EXTENSIONS = {'.csv', '.json', '.pdf', '.docx'}
+
+
+class SheetImportError(ValueError):
+    pass
+
+
+def _normalize_row(row):
+    normalized = {
+        str(key or '').strip().lower().replace('_', ' ').replace('-', ' '): value
+        for key, value in row.items()
+    }
+
+    def first(*names):
+        return next((normalized[name] for name in names if normalized.get(name) not in (None, '')), '')
+
+    patterns = first('patterns', 'pattern')
+    if isinstance(patterns, str):
+        patterns = [value.strip() for value in re.split(r'[,;|]', patterns) if value.strip()]
+    elif not isinstance(patterns, list):
+        patterns = []
+    return {
+        'title': str(first('title', 'problem title', 'name')).strip(),
+        'leetcode_id': str(first('leetcode id', 'leetcode number', 'problem id', 'id')).strip(),
+        'url': str(first('url', 'link', 'problem url')).strip(),
+        'difficulty': str(first('difficulty')).strip().title(),
+        'patterns': [str(pattern).strip() for pattern in patterns if str(pattern).strip()],
+        'category': str(first('category', 'section', 'subsection')).strip(),
+    }
+
+
+def _parse_structured_json(data):
+    try:
+        payload = json.loads(data.decode('utf-8-sig'))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise SheetImportError('The JSON file is not valid UTF-8 JSON.') from error
+    if isinstance(payload, list):
+        title, description, problems = 'Imported DSA Sheet', '', payload
+    elif isinstance(payload, dict) and isinstance(payload.get('problems'), list):
+        title = str(payload.get('title') or 'Imported DSA Sheet')
+        description = str(payload.get('description') or '')
+        problems = payload['problems']
+    else:
+        raise SheetImportError('JSON must contain a problems array.')
+    return title, description, [_normalize_row(item) for item in problems if isinstance(item, dict)]
+
+
+def _parse_csv(data):
+    try:
+        text = data.decode('utf-8-sig')
+        reader = csv.DictReader(io.StringIO(text))
+        if not reader.fieldnames or not any(name and name.strip() for name in reader.fieldnames):
+            raise SheetImportError('The CSV needs a header row with problem columns.')
+        rows = [_normalize_row(row) for row in reader]
+    except UnicodeDecodeError as error:
+        raise SheetImportError('The CSV must be encoded as UTF-8.') from error
+    return 'Imported DSA Sheet', '', rows
+
+
+def _extract_docx_text(data):
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            xml_content = archive.read('word/document.xml')
+    except (zipfile.BadZipFile, KeyError) as error:
+        raise SheetImportError('This DOCX file is malformed or missing its document body.') from error
+    try:
+        root = ElementTree.fromstring(xml_content)
+    except ElementTree.ParseError as error:
+        raise SheetImportError('The DOCX document content is malformed.') from error
+    namespace = {'w': 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'}
+    paragraphs = []
+    for paragraph in root.findall('.//w:p', namespace):
+        text = ''.join(node.text or '' for node in paragraph.findall('.//w:t', namespace)).strip()
+        if text:
+            paragraphs.append(text)
+    return '\n'.join(paragraphs)
+
+
+def _extract_pdf_text(data):
+    try:
+        from pypdf import PdfReader
+    except ImportError as error:
+        raise SheetImportError('PDF import requires the pypdf package on the backend.') from error
+    try:
+        reader = PdfReader(io.BytesIO(data), strict=True)
+        text = '\n'.join(page.extract_text() or '' for page in reader.pages)
+    except Exception as error:
+        raise SheetImportError('The PDF could not be read. Verify that it is a valid, unencrypted PDF.') from error
+    if not text.strip():
+        raise SheetImportError('No selectable text was found in the PDF. Scanned PDFs require OCR and were not imported.')
+    return text
+
+
+def _rows_from_text(text):
+    rows = []
+    for line in text.splitlines():
+        line = re.sub(r'\s+', ' ', line).strip()
+        if not line or len(line) > 400:
+            continue
+        url_match = re.search(r'https?://(?:www\.)?leetcode\.com/problems/[\w-]+/?', line, re.I)
+        id_match = re.search(r'(?:leetcode\s*)?#?\s*(\d{1,7})\s*[.):\-]\s*', line, re.I)
+        if url_match:
+            title = line[:url_match.start()].strip(' #:-') or url_match.group(0).rstrip('/').split('/')[-1].replace('-', ' ').title()
+            rows.append(_normalize_row({
+                'title': title,
+                'leetcode_id': id_match.group(1) if id_match else '',
+                'url': url_match.group(0),
+                'difficulty': next((level for level in ('Easy', 'Medium', 'Hard') if re.search(rf'\b{level}\b', line, re.I)), ''),
+            }))
+            continue
+        if re.match(r'^(?:easy|medium|hard|leetcode|problems?|questions?|patterns?|topics?)\s*:?\s*$', line, re.I):
+            continue
+        title = re.sub(r'^\s*(?:leetcode\s*)?#?\d{1,7}\s*[.):\-]\s*', '', line, flags=re.I)
+        title = re.sub(r'\s*[|–-]\s*(?:easy|medium|hard)\s*$', '', title, flags=re.I).strip()
+        if title and re.search(r'[A-Za-z]', title):
+            rows.append(_normalize_row({
+                'title': title,
+                'leetcode_id': id_match.group(1) if id_match else '',
+                'difficulty': next((level for level in ('Easy', 'Medium', 'Hard') if re.search(rf'\b{level}\b', line, re.I)), ''),
+            }))
+    return rows
+
+
+def parse_sheet_upload(upload):
+    extension = '.' + upload.name.rsplit('.', 1)[-1].lower() if '.' in upload.name else ''
+    if extension not in SUPPORTED_SHEET_EXTENSIONS:
+        raise SheetImportError('Choose a CSV, JSON, PDF, or DOCX file.')
+    if upload.size > MAX_SHEET_UPLOAD_BYTES:
+        raise SheetImportError('The file is larger than the 10 MB import limit.')
+    data = upload.read(MAX_SHEET_UPLOAD_BYTES + 1)
+    if len(data) > MAX_SHEET_UPLOAD_BYTES:
+        raise SheetImportError('The file is larger than the 10 MB import limit.')
+    if extension == '.json':
+        title, description, rows = _parse_structured_json(data)
+    elif extension == '.csv':
+        title, description, rows = _parse_csv(data)
+    elif extension == '.pdf':
+        title, description = upload.name.rsplit('.', 1)[0], ''
+        rows = _rows_from_text(_extract_pdf_text(data))
+    else:
+        title, description = upload.name.rsplit('.', 1)[0], ''
+        rows = _rows_from_text(_extract_docx_text(data))
+    if not rows:
+        raise SheetImportError('No problem rows could be extracted from this file.')
+    if len(rows) > MAX_SHEET_ROWS:
+        raise SheetImportError(f'The import has {len(rows)} rows; the maximum is {MAX_SHEET_ROWS}.')
+    return title, description, rows

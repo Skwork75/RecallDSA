@@ -1,4 +1,7 @@
+import difflib
 import json
+import re
+from urllib.parse import urlparse
 from datetime import datetime, time, timedelta
 from uuid import uuid4
 from django.contrib.auth import authenticate
@@ -70,6 +73,7 @@ from .integrations import (
     generate_revision_sheet_content,
 )
 from .leetcode import LeetCodeError, normalize_leetcode_username, sync_recent_problems, validate_public_profile
+from .sheet_imports import MAX_SHEET_ROWS, SheetImportError, parse_sheet_upload
 from django.utils import timezone
 from rest_framework.response import Response
 from rest_framework import status
@@ -1126,29 +1130,65 @@ def dsasheets(request):
             ),
             distinct=True,
         ),
-    ).filter(problems__isnull=False).distinct()
+    ).filter(
+        Q(source_type=DSASheet.SourceType.CURATED)
+        | Q(owner=request.user)
+        | Q(visibility=DSASheet.Visibility.PUBLIC)
+    ).exclude(owner__isnull=True, sheet_problem_count=0).distinct()
     if request.query_params.get('featured', '').lower() in ('1', 'true'):
         sheets = sheets.filter(is_featured=True)
+    sheet_filter = request.query_params.get('filter')
+    if sheet_filter == 'curated':
+        sheets = sheets.filter(source_type=DSASheet.SourceType.CURATED)
+    elif sheet_filter == 'mine':
+        sheets = sheets.filter(owner=request.user)
+    elif sheet_filter == 'public':
+        sheets = sheets.filter(visibility=DSASheet.Visibility.PUBLIC)
+    search = request.query_params.get('search', '').strip()
+    if search:
+        sheets = sheets.filter(Q(title__icontains=search) | Q(description__icontains=search))
     return Response(DSASheetSerializer(sheets, many=True, context={'request': request}).data)
+
+
+def _visible_dsasheets(user):
+    return DSASheet.objects.filter(
+        Q(source_type=DSASheet.SourceType.CURATED)
+        | Q(owner=user)
+        | Q(visibility=DSASheet.Visibility.PUBLIC)
+    )
+
+
+def _get_visible_dsasheet(user, slug):
+    return _visible_dsasheets(user).filter(slug=slug).filter(
+        Q(owner__isnull=False) | Q(problems__isnull=False)
+    ).distinct().first()
+
+
+def _get_owned_dsasheet(user, slug):
+    return DSASheet.objects.filter(
+        slug=slug,
+        owner=user,
+        source_type=DSASheet.SourceType.USER_UPLOADED,
+    ).first()
 
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def dsasheet_detail(request, slug):
-    try:
-        sheet = DSASheet.objects.annotate(
-            sheet_problem_count=Count('problems', distinct=True),
-            sheet_tracked_count=Count(
-                'problems',
-                filter=Q(
-                    problems__problem__sm2_progress__user=request.user,
-                    problems__problem__sm2_progress__is_tracked=True,
-                ),
-                distinct=True,
-            ),
-        ).filter(problems__isnull=False).distinct().get(slug=slug)
-    except DSASheet.DoesNotExist:
+    sheet = _get_visible_dsasheet(request.user, slug)
+    if sheet is None:
         return Response({'detail': 'Sheet not found.'}, status=status.HTTP_404_NOT_FOUND)
+    sheet = DSASheet.objects.annotate(
+        sheet_problem_count=Count('problems', distinct=True),
+        sheet_tracked_count=Count(
+            'problems',
+            filter=Q(
+                problems__problem__sm2_progress__user=request.user,
+                problems__problem__sm2_progress__is_tracked=True,
+            ),
+            distinct=True,
+        ),
+    ).get(pk=sheet.pk)
 
     is_tracked_by_user = UserProblemProgress.objects.filter(
         user=request.user,
@@ -1208,9 +1248,8 @@ def _track_sheet_problems(user, problems):
 @permission_classes([IsAuthenticated])
 @transaction.atomic
 def track_all_sheet_problems(request, slug):
-    try:
-        sheet = DSASheet.objects.get(slug=slug)
-    except DSASheet.DoesNotExist:
+    sheet = _get_visible_dsasheet(request.user, slug)
+    if sheet is None:
         return Response({'detail': 'Sheet not found.'}, status=status.HTTP_404_NOT_FOUND)
 
     problems = Problem.objects.filter(sheets__sheet=sheet).distinct()
@@ -1226,9 +1265,8 @@ def track_all_sheet_problems(request, slug):
 @permission_classes([IsAuthenticated])
 @transaction.atomic
 def track_selected_sheet_problems(request, slug):
-    try:
-        sheet = DSASheet.objects.get(slug=slug)
-    except DSASheet.DoesNotExist:
+    sheet = _get_visible_dsasheet(request.user, slug)
+    if sheet is None:
         return Response({'detail': 'Sheet not found.'}, status=status.HTTP_404_NOT_FOUND)
 
     problem_ids = request.data.get('problem_ids')
@@ -1252,20 +1290,33 @@ def track_selected_sheet_problems(request, slug):
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 def create_dsasheet(request):
-    name = request.data.get('name')
+    name = (request.data.get('title') or request.data.get('name') or '').strip()
     if not name:
-        return Response({'detail': 'A sheet name is required.'}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({'detail': 'A sheet title is required.'}, status=status.HTTP_400_BAD_REQUEST)
+    visibility = request.data.get('visibility', DSASheet.Visibility.PRIVATE)
+    if visibility not in DSASheet.Visibility.values:
+        return Response({'detail': 'visibility must be private or public.'}, status=status.HTTP_400_BAD_REQUEST)
 
-    sheet = DSASheet.objects.create(title=name, description=request.data.get('description', ''))
-    return Response(DSASheetSerializer(sheet).data, status=status.HTTP_201_CREATED)
+    sheet = DSASheet.objects.create(
+        title=name,
+        description=request.data.get('description', ''),
+        owner=request.user,
+        author='My Sheet',
+        source_type=DSASheet.SourceType.USER_UPLOADED,
+        visibility=visibility,
+    )
+    return Response(DSASheetSerializer(sheet, context={'request': request}).data, status=status.HTTP_201_CREATED)
 
 
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 def add_problem_to_sheet(request, sheet_id):
-    try:
-        sheet = DSASheet.objects.get(id=sheet_id)
-    except DSASheet.DoesNotExist:
+    sheet = DSASheet.objects.filter(
+        id=sheet_id,
+        owner=request.user,
+        source_type=DSASheet.SourceType.USER_UPLOADED,
+    ).first()
+    if sheet is None:
         return Response({'detail': 'Sheet not found.'}, status=status.HTTP_404_NOT_FOUND)
 
     problem_id = request.data.get('problem_id')
@@ -1286,6 +1337,413 @@ def add_problem_to_sheet(request, sheet_id):
         'sheet_id': sheet.id,
         'problem_id': problem.id,
     }, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
+
+
+@api_view(['PATCH'])
+@permission_classes([IsAuthenticated])
+def edit_dsasheet(request, slug):
+    sheet = _get_owned_dsasheet(request.user, slug)
+    if sheet is None:
+        return Response({'detail': 'Sheet not found or you do not own it.'}, status=status.HTTP_404_NOT_FOUND)
+    title = request.data.get('title', sheet.title)
+    description = request.data.get('description', sheet.description)
+    visibility = request.data.get('visibility', sheet.visibility)
+    if not isinstance(title, str) or not title.strip() or len(title.strip()) > 255:
+        return Response({'detail': 'title must contain 1 to 255 characters.'}, status=status.HTTP_400_BAD_REQUEST)
+    if not isinstance(description, str):
+        return Response({'detail': 'description must be text.'}, status=status.HTTP_400_BAD_REQUEST)
+    if visibility not in DSASheet.Visibility.values:
+        return Response({'detail': 'visibility must be private or public.'}, status=status.HTTP_400_BAD_REQUEST)
+    sheet.title = title.strip()
+    sheet.description = description
+    sheet.visibility = visibility
+    sheet.save()
+    return Response(DSASheetSerializer(sheet, context={'request': request}).data)
+
+
+@api_view(['DELETE'])
+@permission_classes([IsAuthenticated])
+def delete_dsasheet(request, slug):
+    sheet = _get_owned_dsasheet(request.user, slug)
+    if sheet is None:
+        return Response({'detail': 'Sheet not found or you do not own it.'}, status=status.HTTP_404_NOT_FOUND)
+    sheet.delete()
+    return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+@transaction.atomic
+def duplicate_dsasheet(request, slug):
+    source = _get_visible_dsasheet(request.user, slug)
+    if source is None:
+        return Response({'detail': 'Sheet not found.'}, status=status.HTTP_404_NOT_FOUND)
+    duplicate = DSASheet.objects.create(
+        title=f'{source.title} (copy)',
+        description=source.description,
+        author='My Sheet',
+        source_type=DSASheet.SourceType.USER_UPLOADED,
+        owner=request.user,
+        visibility=DSASheet.Visibility.PRIVATE,
+        total_problems=source.problems.count(),
+    )
+    DSASheetProblem.objects.bulk_create([
+        DSASheetProblem(
+            sheet=duplicate,
+            problem_id=item.problem_id,
+            order=item.order,
+            category=item.category,
+        )
+        for item in source.problems.all()
+    ])
+    return Response(DSASheetSerializer(duplicate, context={'request': request}).data, status=status.HTTP_201_CREATED)
+
+
+def _owned_sheet_or_response(user, slug):
+    sheet = _get_owned_dsasheet(user, slug)
+    if sheet is None:
+        return None, Response(
+            {'detail': 'Sheet not found or you do not own it.'},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+    return sheet, None
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+@transaction.atomic
+def add_problems_to_dsasheet(request, slug):
+    sheet, error = _owned_sheet_or_response(request.user, slug)
+    if error:
+        return error
+    problem_ids = request.data.get('problem_ids')
+    if not isinstance(problem_ids, list) or not problem_ids or any(type(value) is not int for value in problem_ids):
+        return Response({'detail': 'problem_ids must be a non-empty list of integer IDs.'}, status=status.HTTP_400_BAD_REQUEST)
+    if len(set(problem_ids)) != len(problem_ids):
+        return Response({'detail': 'problem_ids cannot contain duplicates.'}, status=status.HTTP_400_BAD_REQUEST)
+    problems = list(Problem.objects.filter(id__in=problem_ids))
+    if len(problems) != len(problem_ids):
+        return Response({'detail': 'One or more problems do not exist.'}, status=status.HTTP_400_BAD_REQUEST)
+    existing_ids = set(sheet.problems.values_list('problem_id', flat=True))
+    additions = [
+        DSASheetProblem(sheet=sheet, problem=problem, order=sheet.total_problems + index)
+        for index, problem in enumerate(problems)
+        if problem.id not in existing_ids
+    ]
+    DSASheetProblem.objects.bulk_create(additions)
+    sheet.total_problems = sheet.problems.count()
+    sheet.save(update_fields=['total_problems', 'updated_at'])
+    return Response({'added_count': len(additions), 'already_present_count': len(problem_ids) - len(additions)})
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+@transaction.atomic
+def remove_problems_from_dsasheet(request, slug):
+    sheet, error = _owned_sheet_or_response(request.user, slug)
+    if error:
+        return error
+    problem_ids = request.data.get('problem_ids')
+    if not isinstance(problem_ids, list) or not problem_ids or any(type(value) is not int for value in problem_ids):
+        return Response({'detail': 'problem_ids must be a non-empty list of integer IDs.'}, status=status.HTTP_400_BAD_REQUEST)
+    removed_count, _ = sheet.problems.filter(problem_id__in=set(problem_ids)).delete()
+    sheet.total_problems = sheet.problems.count()
+    sheet.save(update_fields=['total_problems', 'updated_at'])
+    return Response({'removed_count': removed_count})
+
+
+@api_view(['PATCH'])
+@permission_classes([IsAuthenticated])
+@transaction.atomic
+def reorder_dsasheet_problems(request, slug):
+    sheet, error = _owned_sheet_or_response(request.user, slug)
+    if error:
+        return error
+    problem_ids = request.data.get('problem_ids')
+    if not isinstance(problem_ids, list) or any(type(value) is not int for value in problem_ids):
+        return Response({'detail': 'problem_ids must be a list of integer IDs.'}, status=status.HTTP_400_BAD_REQUEST)
+    current_ids = set(sheet.problems.values_list('problem_id', flat=True))
+    if len(problem_ids) != len(current_ids) or len(set(problem_ids)) != len(problem_ids) or set(problem_ids) != current_ids:
+        return Response({'detail': 'Provide every sheet problem exactly once in the new order.'}, status=status.HTTP_400_BAD_REQUEST)
+    for order, problem_id in enumerate(problem_ids, start=1):
+        sheet.problems.filter(problem_id=problem_id).update(order=order)
+    return Response({'reordered_count': len(problem_ids)})
+
+
+def _normalized_sheet_title(value):
+    return re.sub(r'[^a-z0-9]+', ' ', (value or '').casefold()).strip()
+
+
+def _problem_slug_from_url(value):
+    if not value:
+        return None
+    parsed = urlparse(value)
+    if parsed.scheme not in ('http', 'https') or parsed.hostname not in ('leetcode.com', 'www.leetcode.com'):
+        return None
+    match = re.match(r'^/problems/([a-z0-9-]+)/?$', parsed.path, re.I)
+    return match.group(1).lower() if match else None
+
+
+def _match_imported_problem(row):
+    problem = None
+    match_type = None
+    raw_id = str(row.get('leetcode_id') or '').strip()
+    if raw_id:
+        try:
+            leetcode_id = int(raw_id)
+        except (TypeError, ValueError):
+            return None, None
+        if leetcode_id > 0:
+            problem = Problem.objects.filter(leetcode_id=leetcode_id).first()
+            if problem:
+                match_type = 'id'
+    slug = _problem_slug_from_url(row.get('url') or row.get('link') or '')
+    if problem is None and slug:
+        problem = Problem.objects.filter(slug=slug).first()
+        if problem:
+            match_type = 'url'
+    normalized_title = _normalized_sheet_title(row.get('title'))
+    if problem is None and normalized_title:
+        exact = [
+            item for item in Problem.objects.only('id', 'title', 'leetcode_id', 'slug', 'difficulty', 'link')
+            if _normalized_sheet_title(item.title) == normalized_title
+        ]
+        if len(exact) == 1:
+            problem = exact[0]
+            match_type = 'title'
+    suggestions = []
+    if problem is None and normalized_title:
+        candidates = [
+            item for item in Problem.objects.only('id', 'title', 'leetcode_id', 'slug', 'difficulty', 'link')
+            if difflib.SequenceMatcher(None, normalized_title, _normalized_sheet_title(item.title)).ratio() >= 0.82
+        ]
+        suggestions = [
+            {'id': item.id, 'title': item.title, 'leetcode_id': item.leetcode_id}
+            for item in sorted(
+                candidates,
+                key=lambda item: difflib.SequenceMatcher(None, normalized_title, _normalized_sheet_title(item.title)).ratio(),
+                reverse=True,
+            )[:3]
+        ]
+    return problem, (match_type, suggestions)
+
+
+def _preview_import_rows(rows):
+    seen = set()
+    output = []
+    for index, row in enumerate(rows):
+        title = str(row.get('title') or '').strip()
+        problem, match_data = _match_imported_problem(row)
+        match_type, suggestions = match_data
+        raw_id = str(row.get('leetcode_id') or '').strip()
+        url = str(row.get('url') or row.get('link') or '').strip()
+        difficulty = str(row.get('difficulty') or '').strip().title()
+        duplicate_key = f'id:{raw_id}' if raw_id else (
+            f'url:{_problem_slug_from_url(url)}' if _problem_slug_from_url(url)
+            else f'title:{_normalized_sheet_title(title)}'
+        )
+        invalid = (
+            not title
+            or bool(raw_id and (not raw_id.isdigit() or int(raw_id) < 1))
+            or bool(url and not _problem_slug_from_url(url))
+            or bool(difficulty and difficulty not in ('Easy', 'Medium', 'Hard'))
+        )
+        missing = not problem and (not raw_id or not url or difficulty not in ('Easy', 'Medium', 'Hard'))
+        if invalid:
+            status_value = 'invalid'
+        elif duplicate_key in seen:
+            status_value = 'duplicate'
+        elif problem:
+            status_value = 'already_exists'
+        elif suggestions:
+            status_value = 'possible_match'
+        elif missing:
+            status_value = 'missing_metadata'
+        else:
+            status_value = 'new'
+        seen.add(duplicate_key)
+        output.append({
+            **row,
+            'row_number': index + 1,
+            'status': status_value,
+            'match_type': match_type,
+            'existing_problem': (
+                {'id': problem.id, 'title': problem.title, 'leetcode_id': problem.leetcode_id}
+                if problem else None
+            ),
+            'suggestions': suggestions,
+            'selected': status_value not in ('duplicate', 'invalid', 'missing_metadata', 'possible_match'),
+            'confirmed_match': False,
+        })
+    return output
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def preview_dsasheet_import(request):
+    upload = request.FILES.get('file')
+    if upload is None:
+        return Response({'detail': 'Upload a CSV, JSON, PDF, or DOCX file.'}, status=status.HTTP_400_BAD_REQUEST)
+    try:
+        title, description, parsed_rows = parse_sheet_upload(upload)
+    except SheetImportError as error:
+        return Response({'detail': str(error)}, status=status.HTTP_400_BAD_REQUEST)
+    rows = _preview_import_rows(parsed_rows)
+    summary = {
+        'total_extracted': len(rows),
+        'valid': sum(row['status'] in ('new', 'already_exists', 'possible_match') for row in rows),
+        'matched_existing': sum(row['status'] == 'already_exists' for row in rows),
+        'new_problems': sum(row['status'] == 'new' for row in rows),
+        'duplicates': sum(row['status'] == 'duplicate' for row in rows),
+        'invalid': sum(row['status'] in ('invalid', 'missing_metadata') for row in rows),
+    }
+    return Response({'title': title, 'description': description, 'rows': rows, 'summary': summary})
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def confirm_dsasheet_import(request):
+    title = str(request.data.get('title') or '').strip()
+    description = request.data.get('description', '')
+    visibility = request.data.get('visibility', DSASheet.Visibility.PRIVATE)
+    rows = request.data.get('rows')
+    if not title or len(title) > 255 or not isinstance(description, str):
+        return Response({'detail': 'Provide a sheet title up to 255 characters and a text description.'}, status=status.HTTP_400_BAD_REQUEST)
+    if visibility not in DSASheet.Visibility.values:
+        return Response({'detail': 'visibility must be private or public.'}, status=status.HTTP_400_BAD_REQUEST)
+    if not isinstance(rows, list) or len(rows) > MAX_SHEET_ROWS:
+        return Response({'detail': f'rows must be a list of at most {MAX_SHEET_ROWS} entries.'}, status=status.HTTP_400_BAD_REQUEST)
+    if any(not isinstance(row, dict) or type(row.get('selected')) is not bool for row in rows):
+        return Response({'detail': 'Each import row must include a boolean selected value.'}, status=status.HTTP_400_BAD_REQUEST)
+    selected_rows = [row for row in rows if row['selected']]
+    if not selected_rows:
+        return Response({'detail': 'Select at least one valid problem to import.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    prepared_rows = []
+    seen_import_ids = set()
+    seen_problem_ids = set()
+    for row in selected_rows:
+        name = str(row.get('title') or '').strip()
+        raw_id = str(row.get('leetcode_id') or '').strip()
+        url = str(row.get('url') or row.get('link') or '').strip()
+        difficulty = str(row.get('difficulty') or '').strip().title()
+        if not name or len(name) > 255 or not raw_id.isdigit() or int(raw_id) < 1 or difficulty not in ('Easy', 'Medium', 'Hard'):
+            return Response({'detail': f'Row {row.get("row_number", "?")} needs a title, valid LeetCode ID, and difficulty.'}, status=status.HTTP_400_BAD_REQUEST)
+        if len(url) > 2000 or not _problem_slug_from_url(url):
+            return Response({'detail': f'Row {row.get("row_number", "?")} needs a valid LeetCode problem URL.'}, status=status.HTTP_400_BAD_REQUEST)
+        leetcode_id = int(raw_id)
+        if leetcode_id in seen_import_ids:
+            return Response({'detail': f'Row {row.get("row_number", "?")} duplicates a selected LeetCode ID.'}, status=status.HTTP_400_BAD_REQUEST)
+        seen_import_ids.add(leetcode_id)
+        candidates = {
+            problem.pk: problem
+            for problem in (
+                Problem.objects.filter(leetcode_id=leetcode_id).first(),
+                Problem.objects.filter(slug=_problem_slug_from_url(url)).first(),
+                Problem.objects.filter(title__iexact=name).first(),
+            )
+            if problem is not None
+        }
+        explicit_match_id = row.get('matched_problem_id')
+        matched = None
+        if explicit_match_id:
+            try:
+                confirmed = Problem.objects.get(pk=int(explicit_match_id))
+            except (TypeError, ValueError, Problem.DoesNotExist):
+                return Response({'detail': f'Row {row.get("row_number", "?")} selected a problem that no longer exists.'}, status=status.HTTP_400_BAD_REQUEST)
+            if confirmed.pk not in candidates and not row.get('confirmed_match'):
+                return Response({'detail': f'Row {row.get("row_number", "?")} requires explicit confirmation for this possible match.'}, status=status.HTTP_400_BAD_REQUEST)
+            matched = confirmed
+        elif len(candidates) > 1:
+            return Response({'detail': f'Row {row.get("row_number", "?")} identifiers point to different catalog problems. Choose and confirm the correct match.'}, status=status.HTTP_400_BAD_REQUEST)
+        elif candidates:
+            matched = next(iter(candidates.values()))
+
+        if matched:
+            metadata_conflicts = (
+                matched.leetcode_id != leetcode_id
+                or matched.slug != _problem_slug_from_url(url)
+                or _normalized_sheet_title(matched.title) != _normalized_sheet_title(name)
+            )
+            if metadata_conflicts and (
+                not row.get('confirmed_match')
+                or str(explicit_match_id) != str(matched.id)
+            ):
+                return Response({'detail': f'Row {row.get("row_number", "?")} has conflicting catalog metadata. Choose and confirm the exact existing problem, or edit the row.'}, status=status.HTTP_400_BAD_REQUEST)
+            if matched.id in seen_problem_ids:
+                return Response({'detail': f'Row {row.get("row_number", "?")} duplicates another selected catalog problem.'}, status=status.HTTP_400_BAD_REQUEST)
+            seen_problem_ids.add(matched.id)
+        elif row.get('status') == 'possible_match':
+            return Response({'detail': f'Confirm the suggested problem match for row {row.get("row_number", "?")}, or deselect it.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        patterns = row.get('patterns', [])
+        if not isinstance(patterns, list) or len(patterns) > 20 or any(
+            not isinstance(pattern, str) or not pattern.strip() or len(pattern.strip()) > 100
+            for pattern in patterns
+        ):
+            return Response({'detail': f'Row {row.get("row_number", "?")} has invalid pattern names.'}, status=status.HTTP_400_BAD_REQUEST)
+        category = row.get('category', '')
+        if not isinstance(category, str) or len(category) > 255:
+            return Response({'detail': f'Row {row.get("row_number", "?")} has an invalid category.'}, status=status.HTTP_400_BAD_REQUEST)
+        prepared_rows.append({
+            'row': row,
+            'title': name,
+            'leetcode_id': leetcode_id,
+            'url': url,
+            'difficulty': difficulty,
+            'existing_problem': matched,
+            'patterns': patterns,
+        })
+
+    with transaction.atomic():
+        sheet = DSASheet.objects.create(
+            title=title,
+            description=description,
+            author='My Sheet',
+            source_type=DSASheet.SourceType.USER_UPLOADED,
+            owner=request.user,
+            visibility=visibility,
+        )
+        added_problem_ids = set()
+        matched_count = 0
+        imported_count = 0
+        for prepared in prepared_rows:
+            row = prepared['row']
+            problem = prepared['existing_problem']
+            if problem is None:
+                problem = Problem.objects.create(
+                    title=prepared['title'],
+                    leetcode_id=prepared['leetcode_id'],
+                    link=prepared['url'],
+                    difficulty=prepared['difficulty'],
+                )
+                imported_count += 1
+            else:
+                matched_count += 1
+            if problem.id in added_problem_ids:
+                continue
+            added_problem_ids.add(problem.id)
+            DSASheetProblem.objects.create(
+                sheet=sheet,
+                problem=problem,
+                order=len(added_problem_ids),
+                category=str(row.get('category') or ', '.join(prepared['patterns'])),
+            )
+
+        sheet.total_problems = len(added_problem_ids)
+        sheet.save(update_fields=['total_problems', 'updated_at'])
+
+    return Response({
+        'sheet': DSASheetSerializer(sheet, context={'request': request}).data,
+        'summary': {
+            'total_extracted': len(rows),
+            'imported_rows': len(added_problem_ids),
+            'matched_existing': matched_count,
+            'new_problems_created': imported_count,
+            'duplicates_skipped': sum(row.get('status') == 'duplicate' for row in rows),
+            'invalid_rows': sum(row.get('status') in ('invalid', 'missing_metadata') for row in rows),
+        },
+    }, status=status.HTTP_201_CREATED)
 
 
 @api_view(['POST'])
@@ -1849,13 +2307,55 @@ def dashboard_stats(request):
     })
 
 
-def _assessment_filtered_problems(pattern_ids, difficulty, include_solved, avoid_attempted, user):
-    queryset = Problem.objects.filter(
+def _assessment_source_problems(user, source_type, pattern_ids, sheet_slug, problem_ids):
+    sheet = None
+    queryset = Problem.objects.all()
+    if source_type == 'patterns':
+        if not isinstance(pattern_ids, list) or not pattern_ids or any(type(value) is not int for value in pattern_ids):
+            return None, None, Response({'detail': 'Select at least one valid pattern.'}, status=status.HTTP_400_BAD_REQUEST)
+        if Pattern.objects.filter(id__in=set(pattern_ids)).count() != len(set(pattern_ids)):
+            return None, None, Response({'detail': 'One or more selected patterns do not exist.'}, status=status.HTTP_400_BAD_REQUEST)
+        queryset = queryset.filter(Q(pattern_id__in=pattern_ids) | Q(patterns__id__in=pattern_ids)).distinct()
+    elif source_type == 'sheet':
+        sheet = _get_visible_dsasheet(user, sheet_slug)
+        if sheet is None:
+            return None, None, Response({'detail': 'Select a sheet you can access.'}, status=status.HTTP_400_BAD_REQUEST)
+        queryset = queryset.filter(sheets__sheet=sheet)
+        if problem_ids:
+            if not isinstance(problem_ids, list) or any(type(value) is not int for value in problem_ids):
+                return None, None, Response({'detail': 'selected_problem_ids must contain problem IDs.'}, status=status.HTTP_400_BAD_REQUEST)
+            sheet_problem_ids = set(sheet.problems.values_list('problem_id', flat=True))
+            if not set(problem_ids).issubset(sheet_problem_ids):
+                return None, None, Response({'detail': 'Selected questions must belong to the chosen sheet.'}, status=status.HTTP_400_BAD_REQUEST)
+            queryset = queryset.filter(id__in=set(problem_ids))
+    elif source_type == 'problem_set':
+        queryset = queryset.filter(sm2_progress__user=user, sm2_progress__is_tracked=True)
+    elif source_type == 'custom':
+        if not isinstance(problem_ids, list) or not problem_ids or any(type(value) is not int for value in problem_ids):
+            return None, None, Response({'detail': 'Select at least one valid problem.'}, status=status.HTTP_400_BAD_REQUEST)
+        unique_ids = set(problem_ids)
+        if Problem.objects.filter(id__in=unique_ids).count() != len(unique_ids):
+            return None, None, Response({'detail': 'One or more selected problems do not exist.'}, status=status.HTTP_400_BAD_REQUEST)
+        queryset = queryset.filter(id__in=unique_ids)
+    elif source_type != 'all':
+        return None, None, Response({'detail': 'source_type must be all, patterns, sheet, problem_set, or custom.'}, status=status.HTTP_400_BAD_REQUEST)
+    return queryset.distinct(), sheet, None
+
+
+def _assessment_filtered_problems(
+    pattern_ids,
+    difficulty,
+    include_solved,
+    avoid_attempted,
+    user,
+    base_queryset=None,
+):
+    queryset = (base_queryset if base_queryset is not None else Problem.objects.all()).filter(
         test_cases__isnull=False,
         starter_code__gt='',
         execution_config__isnull=False,
     ).distinct()
-    if pattern_ids:
+    if base_queryset is None and pattern_ids:
         queryset = queryset.filter(Q(pattern_id__in=pattern_ids) | Q(patterns__id__in=pattern_ids)).distinct()
     if difficulty != 'Mixed':
         queryset = queryset.filter(difficulty=difficulty)
@@ -1871,21 +2371,49 @@ def _assessment_filtered_problems(pattern_ids, difficulty, include_solved, avoid
 @permission_classes([IsAuthenticated])
 def assessment_preview(request):
     pattern_ids = request.data.get('pattern_ids', [])
-    if not isinstance(pattern_ids, list) or any(type(value) is not int for value in pattern_ids):
-        return Response({'detail': 'pattern_ids must be a list of pattern IDs.'}, status=status.HTTP_400_BAD_REQUEST)
+    source_type = request.data.get('source_type', 'patterns')
+    source_queryset, sheet, error = _assessment_source_problems(
+        request.user,
+        source_type,
+        pattern_ids,
+        request.data.get('sheet_slug'),
+        request.data.get('selected_problem_ids'),
+    )
+    if error:
+        return error
+    pattern_ids = pattern_ids if source_type == 'patterns' else []
     difficulty = request.data.get('difficulty', 'Mixed')
     if difficulty not in ('Easy', 'Medium', 'Hard', 'Mixed'):
         return Response({'detail': 'Invalid difficulty.'}, status=status.HTTP_400_BAD_REQUEST)
     include_solved = bool(request.data.get('include_solved', False))
     avoid_attempted = bool(request.data.get('avoid_attempted', True))
     available = _assessment_filtered_problems(
-        pattern_ids, difficulty, include_solved, avoid_attempted, request.user
+        pattern_ids, difficulty, include_solved, avoid_attempted, request.user, source_queryset
     ).count()
+    full_source_candidates = _assessment_filtered_problems(
+        pattern_ids, 'Mixed', include_solved, avoid_attempted, request.user, source_queryset
+    )
     by_difficulty = dict(
-        _assessment_filtered_problems(pattern_ids, 'Mixed', include_solved, avoid_attempted, request.user)
+        full_source_candidates
         .values('difficulty').annotate(count=Count('id')).values_list('difficulty', 'count')
     )
-    return Response({'available': available, 'difficulty_breakdown': by_difficulty})
+    result = {'available': available, 'difficulty_breakdown': by_difficulty}
+    if sheet:
+        sheet_problem_ids = list(sheet.problems.values_list('problem_id', flat=True))
+        tracked_ids = set(UserProblemProgress.objects.filter(
+            user=request.user,
+            problem_id__in=sheet_problem_ids,
+            is_tracked=True,
+        ).values_list('problem_id', flat=True))
+        result['sheet'] = {
+            'id': sheet.id,
+            'title': sheet.title,
+            'total_problems': len(sheet_problem_ids),
+            'selected_problems': len(set(request.data.get('selected_problem_ids') or sheet_problem_ids)),
+            'tracked_count': len(tracked_ids),
+            'untracked_count': len(sheet_problem_ids) - len(tracked_ids),
+        }
+    return Response(result)
 
 
 @api_view(['POST'])
@@ -1893,11 +2421,17 @@ def assessment_preview(request):
 @transaction.atomic
 def create_assessment(request):
     pattern_ids = request.data.get('pattern_ids', [])
-    if not isinstance(pattern_ids, list) or not pattern_ids or any(type(value) is not int for value in pattern_ids):
-        return Response({'detail': 'Select at least one valid pattern.'}, status=status.HTTP_400_BAD_REQUEST)
-    valid_ids = set(Pattern.objects.filter(id__in=pattern_ids).values_list('id', flat=True))
-    if valid_ids != set(pattern_ids):
-        return Response({'detail': 'One or more selected patterns do not exist.'}, status=status.HTTP_400_BAD_REQUEST)
+    source_type = request.data.get('source_type', 'patterns')
+    source_queryset, sheet, error = _assessment_source_problems(
+        request.user,
+        source_type,
+        pattern_ids,
+        request.data.get('sheet_slug'),
+        request.data.get('selected_problem_ids'),
+    )
+    if error:
+        return error
+    pattern_ids = pattern_ids if source_type == 'patterns' else []
 
     difficulty = request.data.get('difficulty', 'Mixed')
     question_count = request.data.get('question_count', 5)
@@ -1913,8 +2447,13 @@ def create_assessment(request):
     avoid_attempted = bool(request.data.get('avoid_attempted', True))
     randomize = bool(request.data.get('randomize', True))
     candidates = list(_assessment_filtered_problems(
-        pattern_ids, difficulty, include_solved, avoid_attempted, request.user
+        pattern_ids, difficulty, include_solved, avoid_attempted, request.user, source_queryset
     ))
+    if source_type == 'sheet' and not randomize:
+        order = dict(sheet.problems.values_list('problem_id', 'order'))
+        candidates.sort(key=lambda problem: order.get(problem.id, 0))
+    else:
+        candidates.sort(key=lambda problem: problem.id)
 
     if difficulty == 'Mixed':
         buckets = {}
@@ -1956,7 +2495,12 @@ def create_assessment(request):
         total_problems=question_count,
         selected_patterns=pattern_ids,
         difficulty=difficulty,
+        source_sheet=sheet,
         configuration={
+            'source_type': source_type,
+            'source_sheet_slug': sheet.slug if sheet else None,
+            'source_sheet_title': sheet.title if sheet else None,
+            'selected_problem_ids': [problem.id for problem in selected],
             'include_solved': include_solved,
             'avoid_attempted': avoid_attempted,
             'randomize': randomize,

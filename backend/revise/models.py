@@ -206,14 +206,32 @@ class UserProblemProgress(models.Model):
 
 
 class DSASheet(models.Model):
+    class SourceType(models.TextChoices):
+        CURATED = 'curated', 'Curated'
+        USER_UPLOADED = 'user_uploaded', 'User uploaded'
+
+    class Visibility(models.TextChoices):
+        PRIVATE = 'private', 'Private'
+        PUBLIC = 'public', 'Public'
+
     title = models.CharField(max_length=255)
     slug = models.SlugField(max_length=255, unique=True, blank=True)
     description = models.TextField(blank=True, default='')
     author = models.CharField(max_length=255, blank=True, default='')
+    source_type = models.CharField(max_length=20, choices=SourceType.choices, default=SourceType.CURATED)
+    owner = models.ForeignKey(
+        get_user_model(),
+        on_delete=models.CASCADE,
+        related_name='dsa_sheets',
+        null=True,
+        blank=True,
+    )
+    visibility = models.CharField(max_length=10, choices=Visibility.choices, default=Visibility.PUBLIC)
     total_problems = models.PositiveIntegerField(default=0)
     cover_image_url = models.URLField(blank=True, default='')
     is_featured = models.BooleanField(default=False)
     created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
 
     def save(self, *args, **kwargs):
         if not self.slug:
@@ -284,6 +302,13 @@ class Assessment(models.Model):
     difficulty = models.CharField(max_length=10, default='Mixed')
     configuration = models.JSONField(blank=True, default=dict)
     deadline = models.DateTimeField(null=True, blank=True)
+    source_sheet = models.ForeignKey(
+        DSASheet,
+        on_delete=models.SET_NULL,
+        related_name='assessments',
+        null=True,
+        blank=True,
+    )
 
     class Meta:
         ordering = ['-created_at']

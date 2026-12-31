@@ -1,13 +1,17 @@
 import json
+import importlib.util
+import zipfile
 from datetime import timedelta
 from io import BytesIO, StringIO
 from pathlib import Path
+from unittest import skipUnless
 from urllib.error import HTTPError, URLError
 from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
@@ -35,6 +39,7 @@ from .execution import (
 	build_runner_source,
 	execute_python_tests,
 )
+from .sheet_imports import SheetImportError, parse_sheet_upload
 
 
 class PatternExplorerApiTests(APITestCase):
@@ -1382,6 +1387,97 @@ class AssessmentTests(APITestCase):
 		self.assertEqual(data['accepted_count'], 0)
 		self.assertEqual(data['difficulty_breakdown'][0]['difficulty'], 'Easy')
 
+	def test_sheet_source_assessment_snapshots_selected_questions(self):
+		for index, problem in enumerate(self.problems):
+			problem.starter_code = 'def solve():\n    return 1\n'
+			problem.execution_config = {'mode': 'function', 'function_name': 'solve'}
+			problem.save(update_fields=['starter_code', 'execution_config'])
+			ProblemTestCase.objects.create(
+				problem=problem,
+				input_data={},
+				expected_output=1,
+				case_type=ProblemTestCase.CaseType.SAMPLE,
+				order=1,
+				name=f'Sheet sample {index}',
+			)
+		sheet = DSASheet.objects.create(
+			title='Assessment source sheet',
+			owner=self.user,
+			source_type=DSASheet.SourceType.USER_UPLOADED,
+			visibility=DSASheet.Visibility.PRIVATE,
+		)
+		DSASheetProblem.objects.bulk_create([
+			DSASheetProblem(sheet=sheet, problem=problem, order=index)
+			for index, problem in enumerate(self.problems, start=1)
+		])
+
+		preview = self.client.post('/api/assessments/preview/', {
+			'source_type': 'sheet',
+			'sheet_slug': sheet.slug,
+			'selected_problem_ids': [problem.id for problem in self.problems],
+			'difficulty': 'Mixed',
+		}, format='json')
+		self.assertEqual(preview.status_code, 200)
+		self.assertEqual(preview.json()['available'], 5)
+
+		created = self.client.post('/api/assessments/create/', {
+			'source_type': 'sheet',
+			'sheet_slug': sheet.slug,
+			'selected_problem_ids': [problem.id for problem in self.problems],
+			'question_count': 5,
+			'duration_minutes': None,
+			'randomize': False,
+		}, format='json')
+		self.assertEqual(created.status_code, 201)
+		assessment = Assessment.objects.get(pk=created.json()['id'])
+		self.assertEqual(assessment.source_sheet, sheet)
+		self.assertEqual(
+			list(assessment.problems.values_list('problem_id', flat=True)),
+			[problem.id for problem in self.problems],
+		)
+
+		sheet.delete()
+		assessment.refresh_from_db()
+		self.assertIsNone(assessment.source_sheet)
+		self.assertEqual(assessment.problems.count(), 5)
+
+	def test_custom_source_only_includes_selected_executable_problems(self):
+		for index, problem in enumerate(self.problems):
+			problem.starter_code = 'def solve():\n    return 1\n'
+			problem.execution_config = {'mode': 'function', 'function_name': 'solve'}
+			problem.save(update_fields=['starter_code', 'execution_config'])
+			ProblemTestCase.objects.create(
+				problem=problem,
+				input_data={},
+				expected_output=1,
+				case_type=ProblemTestCase.CaseType.SAMPLE,
+				order=1,
+				name=f'Custom sample {index}',
+			)
+		extra_problem = Problem.objects.create(
+			title='Not selected custom source problem',
+			leetcode_id=91999,
+			link='https://leetcode.com/problems/not-selected-custom-source-problem/',
+			difficulty='Easy',
+			starter_code='def solve():\n    return 1\n',
+			execution_config={'mode': 'function', 'function_name': 'solve'},
+		)
+		ProblemTestCase.objects.create(
+			problem=extra_problem,
+			input_data={},
+			expected_output=1,
+			case_type=ProblemTestCase.CaseType.SAMPLE,
+			order=1,
+		)
+		response = self.client.post('/api/assessments/preview/', {
+			'source_type': 'custom',
+			'selected_problem_ids': [problem.id for problem in self.problems],
+			'difficulty': 'Easy',
+		}, format='json')
+
+		self.assertEqual(response.status_code, 200)
+		self.assertEqual(response.json()['available'], 5)
+
 	def test_generation_prioritizes_very_overdue_before_weak_and_recent(self):
 		now = timezone.now()
 		for problem in self.problems:
@@ -1699,3 +1795,163 @@ class CuratedSheetTests(APITestCase):
 		self.assertEqual(sheet.problems.count(), 5)
 		self.assertEqual(sheet.total_problems, 5)
 		self.assertTrue(sheet.is_featured)
+
+
+class UserSheetImportTests(APITestCase):
+	def setUp(self):
+		self.user = get_user_model().objects.create_user(username='user-sheet-import')
+		self.client.force_authenticate(self.user)
+
+	def test_private_user_sheet_is_not_visible_to_other_users(self):
+		created = self.client.post('/api/sheets/create/', {
+			'title': 'Private practice',
+			'description': 'Only for this owner.',
+		}, format='json')
+		self.assertEqual(created.status_code, 201)
+		slug = created.json()['slug']
+
+		other_user = get_user_model().objects.create_user(username='other-private-sheet-user')
+		self.client.force_authenticate(other_user)
+		self.assertNotIn(slug, [sheet['slug'] for sheet in self.client.get('/api/sheets/').json()])
+		self.assertEqual(self.client.get(f'/api/sheets/{slug}/').status_code, 404)
+		self.assertEqual(
+			self.client.patch(f'/api/sheets/{slug}/edit/', {'title': 'Changed'}, format='json').status_code,
+			404,
+		)
+
+	def test_csv_preview_and_confirm_create_a_private_user_sheet(self):
+		upload = SimpleUploadedFile(
+			'practice.csv',
+			b'title,leetcode_id,url,difficulty,pattern\nImported Problem,123456,https://leetcode.com/problems/imported-problem/,Easy,Two Pointers\n',
+			content_type='text/csv',
+		)
+		preview = self.client.post('/api/sheets/import/preview/', {'file': upload}, format='multipart')
+
+		self.assertEqual(preview.status_code, 200)
+		payload = preview.json()
+		self.assertEqual(payload['rows'][0]['status'], 'new')
+		self.assertTrue(payload['rows'][0]['selected'])
+
+		created = self.client.post('/api/sheets/import/confirm/', {
+			'title': 'Imported practice list',
+			'description': 'A CSV import',
+			'visibility': 'private',
+			'rows': payload['rows'],
+		}, format='json')
+
+		self.assertEqual(created.status_code, 201)
+		sheet = DSASheet.objects.get(slug=created.json()['sheet']['slug'])
+		self.assertEqual(sheet.owner, self.user)
+		self.assertEqual(sheet.source_type, DSASheet.SourceType.USER_UPLOADED)
+		self.assertEqual(sheet.visibility, DSASheet.Visibility.PRIVATE)
+		self.assertEqual(sheet.problems.get().category, 'Two Pointers')
+		self.assertFalse(sheet.problems.get().problem.patterns.exists())
+
+	def test_invalid_selected_import_row_does_not_create_partial_data(self):
+		rows = [
+			{
+				'title': 'Valid first problem',
+				'leetcode_id': '123457',
+				'url': 'https://leetcode.com/problems/valid-first-problem/',
+				'difficulty': 'Easy',
+				'selected': True,
+				'patterns': [],
+			},
+			{
+				'title': 'Invalid second problem',
+				'leetcode_id': '123458',
+				'url': 'https://example.com/not-a-problem/',
+				'difficulty': 'Medium',
+				'selected': True,
+				'patterns': [],
+			},
+		]
+
+		response = self.client.post('/api/sheets/import/confirm/', {
+			'title': 'Invalid batch',
+			'rows': rows,
+		}, format='json')
+
+		self.assertEqual(response.status_code, 400)
+		self.assertFalse(DSASheet.objects.filter(title='Invalid batch').exists())
+		self.assertFalse(Problem.objects.filter(leetcode_id__in=[123457, 123458]).exists())
+
+	def test_conflicting_catalog_metadata_requires_explicit_match_confirmation(self):
+		existing = Problem.objects.create(
+			title='Catalog Problem',
+			leetcode_id=123459,
+			link='https://leetcode.com/problems/catalog-problem/',
+			difficulty='Easy',
+		)
+		row = {
+			'title': 'Different imported title',
+			'leetcode_id': str(existing.leetcode_id),
+			'url': existing.link,
+			'difficulty': 'Easy',
+			'selected': True,
+			'patterns': [],
+		}
+		response = self.client.post('/api/sheets/import/confirm/', {
+			'title': 'Conflict list',
+			'rows': [row],
+		}, format='json')
+
+		self.assertEqual(response.status_code, 400)
+		self.assertFalse(DSASheet.objects.filter(title='Conflict list').exists())
+
+		row['matched_problem_id'] = existing.id
+		row['confirmed_match'] = True
+		confirmed = self.client.post('/api/sheets/import/confirm/', {
+			'title': 'Confirmed list',
+			'rows': [row],
+		}, format='json')
+		self.assertEqual(confirmed.status_code, 201)
+		self.assertEqual(
+			DSASheet.objects.get(slug=confirmed.json()['sheet']['slug']).problems.get().problem,
+			existing,
+		)
+
+
+class SheetImportParserTests(SimpleTestCase):
+	def test_json_sheet_metadata_and_problem_rows_are_parsed(self):
+		upload = SimpleUploadedFile(
+			'practice.json',
+			b'{"title":"Study list","description":"A focused list","problems":[{"title":"Two Sum","leetcode_id":1,"url":"https://leetcode.com/problems/two-sum/","difficulty":"Easy"}]}',
+			content_type='application/json',
+		)
+
+		title, description, rows = parse_sheet_upload(upload)
+
+		self.assertEqual(title, 'Study list')
+		self.assertEqual(description, 'A focused list')
+		self.assertEqual(rows[0]['leetcode_id'], '1')
+		self.assertEqual(rows[0]['url'], 'https://leetcode.com/problems/two-sum/')
+
+	def test_docx_problem_links_are_extracted_as_rows(self):
+		document_xml = (
+			b'<?xml version="1.0" encoding="UTF-8"?>'
+			b'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+			b'<w:body><w:p><w:r><w:t>Two Sum https://leetcode.com/problems/two-sum/ Easy</w:t></w:r></w:p></w:body>'
+			b'</w:document>'
+		)
+		data = BytesIO()
+		with zipfile.ZipFile(data, 'w') as archive:
+			archive.writestr('word/document.xml', document_xml)
+		upload = SimpleUploadedFile('practice.docx', data.getvalue())
+
+		_, _, rows = parse_sheet_upload(upload)
+
+		self.assertEqual(rows[0]['url'], 'https://leetcode.com/problems/two-sum/')
+
+	@skipUnless(importlib.util.find_spec('pypdf'), 'pypdf is not installed')
+	def test_scanned_pdf_returns_explicit_no_ocr_message(self):
+		from pypdf import PdfWriter
+
+		data = BytesIO()
+		writer = PdfWriter()
+		writer.add_blank_page(width=100, height=100)
+		writer.write(data)
+		upload = SimpleUploadedFile('scanned.pdf', data.getvalue())
+
+		with self.assertRaisesRegex(SheetImportError, 'Scanned PDFs require OCR'):
+			parse_sheet_upload(upload)

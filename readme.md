@@ -45,6 +45,8 @@ RecallDSA introduces a structured retention system built around four core princi
 ### Core Features
 - User authentication and profile management
 - Curated DSA sheet browsing and bulk addition to the SM-2 revision queue
+- Private/public user-owned DSA sheets with CSV, JSON, PDF, and DOCX imports
+- Assessments from the full runnable catalog, selected patterns, sheets, revision queue, or custom problems
 - Problem tracking with pattern-based tagging
 - Select up to five tracked problems for AI-generated revision-sheet PDFs
 - Personalized daily revision queue
@@ -65,9 +67,9 @@ Connect a LeetCode username or public profile URL from **Settings → Integratio
 
 The integration uses LeetCode's undocumented public GraphQL API and does not request account credentials. Its recent-submission query exposes a limited window of up to 20 submissions, so a problem may be missed if more than 20 submissions occur between syncs. LeetCode may change or rate-limit this API.
 
-### Curated DSA Sheets
+### DSA Sheets and Assessments
 
-The backend imports sheet definitions from local JSON files. Run the included five-problem Blind 75 example with:
+The backend imports starter sheet definitions from local JSON files. Run the included five-problem Blind 75 example with:
 
 ```powershell
 cd backend
@@ -79,13 +81,24 @@ Add additional `*.json` files under `backend/revise/data/sheets/`, or pass a JSO
 
 Authenticated API endpoints:
 
-- `GET /api/sheets/` — list sheets and per-user tracked counts (`?featured=true` filters featured sheets)
+- `GET /api/sheets/` — list accessible sheets and per-user tracked counts (`?featured=true` filters featured sheets)
+- `POST /api/sheets/create/` — create a private user-owned sheet
+- `POST /api/sheets/import/preview/` and `POST /api/sheets/import/confirm/` — preview and confirm CSV, JSON, PDF, or DOCX imports
 - `GET /api/sheets/{slug}/` — sheet detail and problem tracking state grouped by category
+- `PATCH /api/sheets/{slug}/edit/`, `DELETE /api/sheets/{slug}/delete/`, and `POST /api/sheets/{slug}/duplicate/` — manage sheets you own
+- `POST /api/sheets/{slug}/problems/add/`, `POST /api/sheets/{slug}/problems/remove/`, and `PATCH /api/sheets/{slug}/problems/reorder/` — manage owned sheet membership
 - `POST /api/sheets/{slug}/track-all/` — add every sheet problem to the SM-2 queue
 - `POST /api/sheets/{slug}/track-selected/` — add the `problem_ids` array from the sheet
+- `POST /api/assessments/preview/` and `POST /api/assessments/create/` — create an assessment with `source_type` set to `all`, `patterns`, `sheet`, `problem_set`, or `custom`
 - `POST /api/problems/revision-sheet/` — generate Python solutions and at least two test cases for 1–5 tracked problem IDs
 
-The frontend explorer is available at `/sheets`; each sheet detail page is available at `/sheets/{slug}`.
+User-uploaded sheets are private by default. Import previews require users to confirm ambiguous catalog matches; uploaded pattern labels are kept on the sheet instead of changing shared catalog patterns. Uploads are limited to 10 MB and 500 rows. PDF import extracts selectable text only; scanned PDFs require OCR and are rejected. Install `pypdf` in the backend environment to enable PDF imports:
+
+```powershell
+python -m pip install pypdf
+```
+
+Assessments save their selected problem membership when created, so later sheet edits do not change an existing assessment. Only catalog problems with a starter template, execution configuration, and test cases are eligible. The frontend sheet explorer is available at `/sheets`; each sheet detail page is available at `/sheets/{slug}`.
 
 Revision-sheet generation uses a local Ollama model; selected problem data is not sent to a cloud AI service. Install Ollama from [ollama.com/download](https://ollama.com/download), start its local server, and download the default model in a terminal with `ollama pull qwen2.5-coder:0.5b`. This lightweight coding model is the default for computers with limited memory. The backend connects to `http://127.0.0.1:11434` by default. Set `OLLAMA_BASE_URL` or `OLLAMA_MODEL` in the backend environment to override these defaults. Generated answers are cached for 30 days so reused problems do not need to be generated again. Select problems on the Tracked problems page and choose **Create PDF** to download the sheet.
 

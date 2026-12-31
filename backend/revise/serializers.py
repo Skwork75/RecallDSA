@@ -264,8 +264,16 @@ class DSASheetSerializer(serializers.ModelSerializer):
         model = DSASheet
         fields = [
             'id', 'title', 'slug', 'description', 'author', 'total_problems',
-            'cover_image_url', 'is_featured', 'tracked_count', 'progress', 'created_at',
+            'cover_image_url', 'is_featured', 'source_type', 'owner', 'visibility',
+            'is_owner', 'tracked_count', 'progress', 'created_at', 'updated_at',
         ]
+        read_only_fields = ['id', 'slug', 'author', 'total_problems', 'owner', 'is_owner', 'tracked_count', 'progress', 'created_at', 'updated_at']
+
+    is_owner = serializers.SerializerMethodField()
+
+    def get_is_owner(self, sheet):
+        request = self.context.get('request')
+        return bool(request and request.user.is_authenticated and sheet.owner_id == request.user.id)
 
     def get_total_problems(self, sheet):
         if hasattr(sheet, 'sheet_problem_count'):
@@ -338,6 +346,7 @@ class AssessmentSerializer(serializers.ModelSerializer):
             'trigger_problem_count',
             'selected_patterns',
             'difficulty',
+            'source_sheet',
             'configuration',
             'deadline',
             'problems',
@@ -350,6 +359,7 @@ class AssessmentSerializer(serializers.ModelSerializer):
             'time_taken_seconds',
             'average_time_per_question',
         ]
+        read_only_fields = ['source_sheet']
 
     def get_pattern_breakdown(self, assessment):
         breakdown = {}

@@ -1,12 +1,23 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import toast from 'react-hot-toast'
 import Editor from '@monaco-editor/react'
-import { useParams } from 'react-router-dom'
+import { useParams, useSearchParams } from 'react-router-dom'
 import { useAuth } from './context/useAuth.js'
 import { formatTime } from './assessmentUtils.js'
 import './CodeEditorPage.css'
 
 const difficultyStyles = { Easy: 'easy', Medium: 'medium', Hard: 'hard' }
+
+function readableProblemDescription(description) {
+  if (!description) return 'No problem statement has been added yet.'
+  const withParagraphBreaks = description.replace(
+    /<\/(p|div|li|h[1-6]|pre|blockquote)>/gi,
+    '\n',
+  )
+  const parsed = new DOMParser().parseFromString(withParagraphBreaks, 'text/html')
+  return parsed.body.textContent?.replace(/\u00a0/g, ' ').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim()
+    || 'No problem statement has been added yet.'
+}
 
 export function AssessmentResults({ assessment }) {
   const missed = assessment.problems.filter((entry) => entry.status !== 'accepted' && entry.status !== 'solved')
@@ -83,9 +94,20 @@ export function AssessmentResults({ assessment }) {
 
 export function AssessmentCreator({ onCreated }) {
   const { authenticatedRequest } = useAuth()
+  const [searchParams] = useSearchParams()
+  const [sourceType, setSourceType] = useState(() => searchParams.get('source') === 'sheet' ? 'sheet' : 'all')
   const [patterns, setPatterns] = useState([])
   const [patternsError, setPatternsError] = useState('')
   const [selected, setSelected] = useState([])
+  const [sheets, setSheets] = useState([])
+  const [sheetSlug, setSheetSlug] = useState(() => searchParams.get('sheet') || '')
+  const [sheetProblems, setSheetProblems] = useState([])
+  const [sheetDataSlug, setSheetDataSlug] = useState('')
+  const [selectedSheetProblems, setSelectedSheetProblems] = useState([])
+  const [problemSearch, setProblemSearch] = useState('')
+  const [problemResults, setProblemResults] = useState([])
+  const [selectedCustomProblems, setSelectedCustomProblems] = useState([])
+  const [sourceError, setSourceError] = useState('')
   const [difficulty, setDifficulty] = useState('Mixed')
   const [questionCount, setQuestionCount] = useState(5)
   const [duration, setDuration] = useState(60)
@@ -93,6 +115,7 @@ export function AssessmentCreator({ onCreated }) {
   const [avoidAttempted, setAvoidAttempted] = useState(true)
   const [randomize, setRandomize] = useState(true)
   const [preview, setPreview] = useState(null)
+  const [previewKey, setPreviewKey] = useState('')
   const [loading, setLoading] = useState(false)
 
   useEffect(() => {
@@ -105,20 +128,82 @@ export function AssessmentCreator({ onCreated }) {
   }, [authenticatedRequest])
 
   useEffect(() => {
-    if (!selected.length) { setPreview(null); return undefined }
+    authenticatedRequest('/api/sheets/')
+      .then((data) => setSheets(Array.isArray(data) ? data : []))
+      .catch((error) => setSourceError(error.message))
+  }, [authenticatedRequest])
+
+  useEffect(() => {
+    if (sourceType !== 'sheet' || !sheetSlug) {
+      return undefined
+    }
+    let active = true
+    authenticatedRequest(`/api/sheets/${encodeURIComponent(sheetSlug)}/`)
+      .then((sheet) => {
+        if (!active) return
+        const problems = sheet.categories.flatMap((category) => category.problems.map((item) => item.problem))
+        setSheetProblems(problems)
+        setSelectedSheetProblems(problems.map((problem) => problem.id))
+        setSheetDataSlug(sheetSlug)
+      })
+      .catch((error) => { if (active) setSourceError(error.message) })
+    return () => { active = false }
+  }, [authenticatedRequest, sheetSlug, sourceType])
+
+  useEffect(() => {
+    if (sourceType !== 'custom' || problemSearch.trim().length < 2) {
+      return undefined
+    }
+    let active = true
+    const timeout = window.setTimeout(() => {
+      authenticatedRequest(`/api/problems/?search=${encodeURIComponent(problemSearch.trim())}&page=1&page_size=30`)
+        .then((data) => { if (active) setProblemResults(data.results || []) })
+        .catch((error) => { if (active) setSourceError(error.message) })
+    }, 250)
+    return () => {
+      active = false
+      window.clearTimeout(timeout)
+    }
+  }, [authenticatedRequest, problemSearch, sourceType])
+
+  const sourcePayload = useMemo(() => ({
+    source_type: sourceType,
+    pattern_ids: sourceType === 'patterns' ? selected : [],
+    sheet_slug: sourceType === 'sheet' ? sheetSlug : '',
+    selected_problem_ids: sourceType === 'sheet' ? selectedSheetProblems : sourceType === 'custom' ? selectedCustomProblems.map((problem) => problem.id) : [],
+  }), [sourceType, selected, sheetSlug, selectedSheetProblems, selectedCustomProblems])
+  const sourceReady = sourceType === 'all'
+    || (sourceType === 'patterns' && selected.length > 0)
+    || (sourceType === 'sheet' && Boolean(sheetSlug) && sheetDataSlug === sheetSlug && selectedSheetProblems.length > 0)
+    || (sourceType === 'problem_set')
+    || (sourceType === 'custom' && selectedCustomProblems.length > 0)
+  const currentPreviewKey = JSON.stringify({
+    sourcePayload,
+    difficulty,
+    includeSolved,
+    avoidAttempted,
+  })
+
+  useEffect(() => {
+    if (!sourceReady) {
+      return undefined
+    }
     const timeout = window.setTimeout(() => {
       authenticatedRequest('/api/assessments/preview/', {
         method: 'POST',
         body: JSON.stringify({
-          pattern_ids: selected,
+          ...sourcePayload,
           difficulty,
           include_solved: includeSolved,
           avoid_attempted: avoidAttempted,
         }),
-      }).then(setPreview).catch((error) => toast.error(error.message))
+      }).then((data) => {
+        setPreview(data)
+        setPreviewKey(currentPreviewKey)
+      }).catch((error) => { setSourceError(error.message); toast.error(error.message) })
     }, 250)
     return () => window.clearTimeout(timeout)
-  }, [authenticatedRequest, selected, difficulty, includeSolved, avoidAttempted])
+  }, [authenticatedRequest, sourcePayload, sourceReady, difficulty, includeSolved, avoidAttempted, currentPreviewKey])
 
   const togglePattern = (id) => setSelected((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id])
   const patternsByCategory = patterns.reduce((groups, pattern) => {
@@ -134,7 +219,7 @@ export function AssessmentCreator({ onCreated }) {
       const assessment = await authenticatedRequest('/api/assessments/create/', {
         method: 'POST',
         body: JSON.stringify({
-          pattern_ids: selected,
+          ...sourcePayload,
           difficulty,
           question_count: questionCount,
           duration_minutes: duration,
@@ -153,8 +238,17 @@ export function AssessmentCreator({ onCreated }) {
 
   return (
     <section className="pattern-assessment-builder">
-      <div className="section-heading"><div><p className="eyebrow">CUSTOM ASSESSMENT</p><h2>Build a pattern test</h2></div></div>
-      <fieldset className="assessment-pattern-fieldset">
+      <div className="section-heading"><div><p className="eyebrow">CUSTOM ASSESSMENT</p><h2>Build an assessment</h2></div></div>
+      <label className="assessment-source-select">Question source
+        <select onChange={(event) => { setSourceType(event.target.value); setSourceError('') }} value={sourceType}>
+          <option value="all">All available problems</option>
+          <option value="patterns">Choose patterns</option>
+          <option value="sheet">Choose a sheet</option>
+          <option value="problem_set">My revision queue</option>
+          <option value="custom">Custom problem selection</option>
+        </select>
+      </label>
+      {sourceType === 'patterns' && <fieldset className="assessment-pattern-fieldset">
         <legend>Choose patterns</legend>
         {patternsError && <p className="empty-state error-state" role="alert">{patternsError}</p>}
         {!patternsError && patterns.length === 0 && <p className="empty-state">No patterns are available.</p>}
@@ -175,7 +269,35 @@ export function AssessmentCreator({ onCreated }) {
             </div>
           </div>
         ))}
-      </fieldset>
+      </fieldset>}
+      {sourceType === 'sheet' && (
+        <div className="assessment-source-panel">
+          <label>Sheet<select onChange={(event) => { setSheetSlug(event.target.value); setSheetDataSlug(''); setSelectedSheetProblems([]); setSourceError('') }} value={sheetSlug}>
+            <option value="">Choose a sheet</option>
+            {sheets.map((sheet) => <option key={sheet.id} value={sheet.slug}>{sheet.title}</option>)}
+          </select></label>
+          {sheetDataSlug === sheetSlug && sheetProblems.length > 0 && (
+            <div className="assessment-source-problems">
+              <label><input checked={selectedSheetProblems.length === sheetProblems.length} onChange={(event) => setSelectedSheetProblems(event.target.checked ? sheetProblems.map((problem) => problem.id) : [])} type="checkbox" /> Select entire sheet ({sheetProblems.length})</label>
+              {sheetProblems.map((problem) => <label key={problem.id}><input checked={selectedSheetProblems.includes(problem.id)} onChange={() => setSelectedSheetProblems((current) => current.includes(problem.id) ? current.filter((id) => id !== problem.id) : [...current, problem.id])} type="checkbox" /> {problem.title} · {problem.difficulty}</label>)}
+            </div>
+          )}
+        </div>
+      )}
+      {sourceType === 'problem_set' && <p className="assessment-source-panel">Questions are selected from problems in your active revision queue.</p>}
+      {sourceType === 'custom' && (
+        <div className="assessment-source-panel">
+          <label>Search problems<input onChange={(event) => setProblemSearch(event.target.value)} placeholder="Type at least two characters" value={problemSearch} /></label>
+          <div className="assessment-source-problems">
+            {problemSearch.trim().length >= 2 && problemResults.map((problem) => <label key={problem.id}><input checked={selectedCustomProblems.some((selectedProblem) => selectedProblem.id === problem.id)} onChange={() => setSelectedCustomProblems((current) => current.some((selectedProblem) => selectedProblem.id === problem.id) ? current.filter((selectedProblem) => selectedProblem.id !== problem.id) : [...current, problem])} type="checkbox" /> {problem.title} · {problem.difficulty}</label>)}
+          </div>
+          <p>{selectedCustomProblems.length} problems selected</p>
+          {selectedCustomProblems.length > 0 && <div className="assessment-source-problems">
+            {selectedCustomProblems.map((problem) => <label key={problem.id}>{problem.title}<button className="secondary-button" onClick={() => setSelectedCustomProblems((current) => current.filter((selectedProblem) => selectedProblem.id !== problem.id))} type="button">Remove</button></label>)}
+          </div>}
+        </div>
+      )}
+      {sourceError && <p className="empty-state error-state" role="alert">{sourceError}</p>}
       <div className="assessment-config-grid">
         <label>Difficulty<select value={difficulty} onChange={(event) => setDifficulty(event.target.value)}><option>Easy</option><option>Medium</option><option>Hard</option><option>Mixed</option></select></label>
         <label>Questions<select value={questionCount} onChange={(event) => setQuestionCount(Number(event.target.value))}>{[5, 10, 15, 20].map((count) => <option key={count} value={count}>{count}</option>)}</select></label>
@@ -186,8 +308,8 @@ export function AssessmentCreator({ onCreated }) {
         <label><input checked={avoidAttempted} onChange={(event) => setAvoidAttempted(event.target.checked)} type="checkbox" />Avoid previously attempted</label>
         <label><input checked={randomize} onChange={(event) => setRandomize(event.target.checked)} type="checkbox" />Randomize questions</label>
       </div>
-      {preview && <p className="assessment-availability">{preview.available} questions available</p>}
-      <button className="primary-button" disabled={!selected.length || loading || (preview?.available ?? 0) < questionCount} onClick={create} type="button">{loading ? 'Creating...' : 'Create assessment'}</button>
+      {preview && sourceReady && previewKey === currentPreviewKey && <p className="assessment-availability">{preview.available} questions available{preview.sheet ? ` · ${preview.sheet.tracked_count} tracked and ${preview.sheet.untracked_count} untracked in this sheet` : ''}</p>}
+      <button className="primary-button" disabled={!sourceReady || loading || previewKey !== currentPreviewKey || (preview?.available ?? 0) < questionCount} onClick={create} type="button">{loading ? 'Creating...' : 'Create assessment'}</button>
     </section>
   )
 }
@@ -268,6 +390,7 @@ function PatternAssessmentWorkspace({ assessment, setAssessment, authenticatedRe
   const pendingDraft = useRef(null)
 
   const entry = assessment?.problems?.[activeIndex]
+  const activeProblemId = entry?.problem.id
   const persistDraft = useCallback(async (draft, updateUi = true) => {
     try {
       await authenticatedRequest(`/api/assessments/${draft.assessmentId}/draft/`, {
@@ -349,10 +472,10 @@ function PatternAssessmentWorkspace({ assessment, setAssessment, authenticatedRe
   }, [assessment.status, assessment.deadline, finish])
 
   useEffect(() => {
-    if (!entry || assessment.status !== 'in_progress') return undefined
+    if (!activeProblemId || assessment.status !== 'in_progress') return undefined
     let elapsed = 0
     let sent = 0
-    const problemId = entry.problem.id
+    const problemId = activeProblemId
     authenticatedRequest(`/api/assessments/${assessment.id}/visit/`, {
       method: 'POST',
       body: JSON.stringify({ problem_id: problemId, seconds: 0 }),
@@ -378,7 +501,7 @@ function PatternAssessmentWorkspace({ assessment, setAssessment, authenticatedRe
         }).catch(() => {})
       }
     }
-  }, [activeIndex, assessment.status])
+  }, [activeIndex, activeProblemId, assessment.id, assessment.status, authenticatedRequest])
 
   const run = async (endpoint, mode) => {
     setBusy(mode)
@@ -396,33 +519,33 @@ function PatternAssessmentWorkspace({ assessment, setAssessment, authenticatedRe
     } finally {
       setBusy('')
     }
+  }
 
-    const runCustom = async () => {
-      if (!entry) return
-      setBusy('custom')
-      setSubmissionError('')
-      setResult(null)
-      try {
-        let inputData = customInput
-        if (entry.problem.execution_config?.mode !== 'stdio') {
-          try {
-            inputData = JSON.parse(customInput)
-          } catch {
-            throw new Error('Custom function input must be valid JSON.')
-          }
+  const runCustom = async () => {
+    if (!entry) return
+    setBusy('custom')
+    setSubmissionError('')
+    setResult(null)
+    try {
+      let inputData = customInput
+      if (entry.problem.execution_config?.mode !== 'stdio') {
+        try {
+          inputData = JSON.parse(customInput)
+        } catch {
+          throw new Error('Custom function input must be valid JSON.')
         }
-        const response = await authenticatedRequest(`/api/problems/${entry.problem.id}/custom-run/`, {
-          method: 'POST',
-          body: JSON.stringify({ code: entry.draft_code, input_data: inputData }),
-        })
-        setResult(response)
-        setActiveTab('results')
-      } catch (error) {
-        setSubmissionError(error.message)
-        setActiveTab('results')
-      } finally {
-        setBusy('')
       }
+      const response = await authenticatedRequest(`/api/problems/${entry.problem.id}/custom-run/`, {
+        method: 'POST',
+        body: JSON.stringify({ code: entry.draft_code, input_data: inputData }),
+      })
+      setResult(response)
+      setActiveTab('results')
+    } catch (error) {
+      setSubmissionError(error.message)
+      setActiveTab('results')
+    } finally {
+      setBusy('')
     }
   }
 
@@ -474,7 +597,7 @@ function PatternAssessmentWorkspace({ assessment, setAssessment, authenticatedRe
         <article className="assessment-question">
           <div className="assessment-card-header"><span>{entry.problem.difficulty}</span>{entry.problem.patterns?.map((pattern) => <span className="question-number" key={pattern.id}>{pattern.p_name}</span>)}</div>
           <h2>{entry.problem.title}</h2>
-          <p>{entry.problem.description || 'No additional description was provided.'}</p>
+          <p className="assessment-problem-description">{readableProblemDescription(entry.problem.description)}</p>
         </article>
         <section className="code-editor-panel assessment-code-editor-panel" aria-label="Python code editor">
           <div className="code-editor-toolbar"><span className="code-language">Python 3</span><div className="code-editor-actions">

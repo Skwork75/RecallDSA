@@ -20,13 +20,15 @@ function saveAuth(auth) {
 
 async function request(path, options = {}) {
   let response
+  const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData
+  const headers = { ...options.headers }
+  if (!isFormData && !Object.keys(headers).some((name) => name.toLowerCase() === 'content-type')) {
+    headers['Content-Type'] = 'application/json'
+  }
   try {
     response = await fetch(path, {
       ...options,
-      headers: {
-        'Content-Type': 'application/json',
-        ...options.headers,
-      },
+      headers,
     })
   } catch {
     throw new Error('Unable to connect to the RecallDSA server. Check your connection and make sure the backend is running, then try again.')
