@@ -4,6 +4,7 @@ import Editor from '@monaco-editor/react'
 import { useParams } from 'react-router-dom'
 import { useAuth } from './context/useAuth.js'
 import { formatTime } from './assessmentUtils.js'
+import './CodeEditorPage.css'
 
 const difficultyStyles = { Easy: 'easy', Medium: 'medium', Hard: 'hard' }
 
@@ -83,6 +84,7 @@ export function AssessmentResults({ assessment }) {
 export function AssessmentCreator({ onCreated }) {
   const { authenticatedRequest } = useAuth()
   const [patterns, setPatterns] = useState([])
+  const [patternsError, setPatternsError] = useState('')
   const [selected, setSelected] = useState([])
   const [difficulty, setDifficulty] = useState('Mixed')
   const [questionCount, setQuestionCount] = useState(5)
@@ -94,7 +96,12 @@ export function AssessmentCreator({ onCreated }) {
   const [loading, setLoading] = useState(false)
 
   useEffect(() => {
-    authenticatedRequest('/api/patterns/').then(setPatterns).catch((error) => toast.error(error.message))
+    authenticatedRequest('/api/patterns/')
+      .then((data) => {
+        setPatterns(Array.isArray(data) ? data : [])
+        setPatternsError(Array.isArray(data) ? '' : 'Pattern response was invalid.')
+      })
+      .catch((error) => setPatternsError(error.message))
   }, [authenticatedRequest])
 
   useEffect(() => {
@@ -114,6 +121,12 @@ export function AssessmentCreator({ onCreated }) {
   }, [authenticatedRequest, selected, difficulty, includeSolved, avoidAttempted])
 
   const togglePattern = (id) => setSelected((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id])
+  const patternsByCategory = patterns.reduce((groups, pattern) => {
+    const category = pattern.category || 'Other Important Patterns'
+    groups[category] ||= []
+    groups[category].push(pattern)
+    return groups
+  }, {})
 
   const create = async () => {
     setLoading(true)
@@ -141,14 +154,28 @@ export function AssessmentCreator({ onCreated }) {
   return (
     <section className="pattern-assessment-builder">
       <div className="section-heading"><div><p className="eyebrow">CUSTOM ASSESSMENT</p><h2>Build a pattern test</h2></div></div>
-      <h3>DSA patterns</h3>
-      <div className="pattern-selection-grid">
-        {patterns.map((pattern) => (
-          <button className={selected.includes(pattern.id) ? 'selected' : ''} key={pattern.id} onClick={() => togglePattern(pattern.id)} type="button">
-            {pattern.p_name}
-          </button>
+      <fieldset className="assessment-pattern-fieldset">
+        <legend>Choose patterns</legend>
+        {patternsError && <p className="empty-state error-state" role="alert">{patternsError}</p>}
+        {!patternsError && patterns.length === 0 && <p className="empty-state">No patterns are available.</p>}
+        {Object.entries(patternsByCategory).map(([category, categoryPatterns]) => (
+          <div className="assessment-pattern-category" key={category}>
+            <h3>{category}</h3>
+            <div className="add-problem-pattern-grid">
+              {categoryPatterns.map((pattern) => (
+                <label className="add-problem-pattern-option" key={pattern.id}>
+                  <input
+                    checked={selected.includes(pattern.id)}
+                    onChange={() => togglePattern(pattern.id)}
+                    type="checkbox"
+                  />
+                  <span>{pattern.p_name}</span>
+                </label>
+              ))}
+            </div>
+          </div>
         ))}
-      </div>
+      </fieldset>
       <div className="assessment-config-grid">
         <label>Difficulty<select value={difficulty} onChange={(event) => setDifficulty(event.target.value)}><option>Easy</option><option>Medium</option><option>Hard</option><option>Mixed</option></select></label>
         <label>Questions<select value={questionCount} onChange={(event) => setQuestionCount(Number(event.target.value))}>{[5, 10, 15, 20].map((count) => <option key={count} value={count}>{count}</option>)}</select></label>
@@ -234,20 +261,61 @@ function PatternAssessmentWorkspace({ assessment, setAssessment, authenticatedRe
   const [submissionError, setSubmissionError] = useState('')
   const [activeTab, setActiveTab] = useState('cases')
   const [customInput, setCustomInput] = useState('')
+  const [draftSaveError, setDraftSaveError] = useState('')
+  const [draftSaved, setDraftSaved] = useState(false)
   const finishing = useRef(false)
+  const draftSaveTimer = useRef(null)
+  const pendingDraft = useRef(null)
 
   const entry = assessment?.problems?.[activeIndex]
-  const saveCode = async (code) => {
+  const persistDraft = useCallback(async (draft, updateUi = true) => {
+    try {
+      await authenticatedRequest(`/api/assessments/${draft.assessmentId}/draft/`, {
+        method: 'POST',
+        body: JSON.stringify({ problem_id: draft.problemId, code: draft.code }),
+      })
+      if (pendingDraft.current && pendingDraft.current !== draft) return
+      if (updateUi) {
+        setDraftSaveError('')
+        setDraftSaved(true)
+      }
+    } catch (error) {
+      if (updateUi) {
+        setDraftSaved(false)
+        setDraftSaveError(error.message)
+      } else {
+        toast.error(`Could not save assessment draft: ${error.message}`)
+      }
+    }
+  }, [authenticatedRequest])
+
+  const saveCode = (code) => {
     if (!entry) return
+    setDraftSaved(false)
+    setDraftSaveError('')
     setAssessment((current) => ({
       ...current,
       problems: current.problems.map((item) => item.id === entry.id ? { ...item, draft_code: code } : item),
     }))
-    await authenticatedRequest(`/api/assessments/${assessment.id}/draft/`, {
-      method: 'POST',
-      body: JSON.stringify({ problem_id: entry.problem.id, code }),
-    }).catch(() => {})
+    const draft = { assessmentId: assessment.id, problemId: entry.problem.id, code }
+    pendingDraft.current = draft
+    window.clearTimeout(draftSaveTimer.current)
+    draftSaveTimer.current = window.setTimeout(() => {
+      pendingDraft.current = null
+      persistDraft(draft)
+    }, 500)
   }
+
+  useEffect(() => {
+    return () => {
+      window.clearTimeout(draftSaveTimer.current)
+      if (pendingDraft.current) {
+        const draft = pendingDraft.current
+        pendingDraft.current = null
+        persistDraft(draft, false)
+      }
+    }
+  }, [persistDraft])
 
   const start = async () => {
     const started = await authenticatedRequest(`/api/assessments/${assessment.id}/start/`, { method: 'POST' })
@@ -408,12 +476,15 @@ function PatternAssessmentWorkspace({ assessment, setAssessment, authenticatedRe
           <h2>{entry.problem.title}</h2>
           <p>{entry.problem.description || 'No additional description was provided.'}</p>
         </article>
-        <section className="code-editor-panel" aria-label="Python code editor">
+        <section className="code-editor-panel assessment-code-editor-panel" aria-label="Python code editor">
           <div className="code-editor-toolbar"><span className="code-language">Python 3</span><div className="code-editor-actions">
             <button className="code-run-button" disabled={Boolean(busy)} onClick={() => run(`/api/problems/${entry.problem.id}/run/`, 'run')} type="button">Run samples</button>
             <button className="code-submit-button" disabled={Boolean(busy)} onClick={submit} type="button">{busy === 'submit' ? 'Submitting...' : 'Submit solution'}</button>
           </div></div>
           <div className="code-monaco-container"><Editor height="100%" language="python" onChange={(value) => saveCode(value ?? '')} theme="vs-dark" value={entry.draft_code || entry.problem.starter_code || ''} /></div>
+          <div className="assessment-editor-save-status" aria-live="polite">
+            {draftSaveError ? <span role="alert">Draft save failed: {draftSaveError}</span> : draftSaved ? <span>Draft saved</span> : <span>Changes save automatically</span>}
+          </div>
           <section className="code-bottom-panel">
             <div className="code-tabs" role="tablist" aria-label="Assessment execution panels">
               <button aria-selected={activeTab === 'cases'} onClick={() => setActiveTab('cases')} role="tab" type="button">Test cases</button>

@@ -276,6 +276,12 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 3px solid 
 .pattern-selection-grid { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin: 12px 0 22px; }
 .pattern-selection-grid button { background: var(--white); border: 1px solid var(--line); border-radius: 4px; color: var(--ink); cursor: pointer; min-height: 42px; padding: 9px 12px; text-align: left; }
 .pattern-selection-grid button.selected { background: var(--lime); border-color: var(--green); color: var(--green); }
+.assessment-pattern-fieldset { border: 0; margin: 0 0 22px; min-width: 0; padding: 0; }
+.assessment-pattern-fieldset > legend { color: var(--ink); font-size: 13px; font-weight: 700; margin-bottom: 12px; }
+.assessment-pattern-category { border-top: 1px solid var(--line); padding: 12px 0 4px; }
+.assessment-pattern-category h3 { font-size: 12px; margin: 0 0 8px; }
+.assessment-pattern-category .add-problem-pattern-grid { max-height: none; overflow: visible; }
+.assessment-pattern-category .add-problem-pattern-option { cursor: pointer; min-height: 28px; }
 .assessment-config-grid { display: grid; gap: 12px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .assessment-config-grid label { display: flex; flex-direction: column; font-size: 12px; font-weight: 700; gap: 7px; }
 .assessment-config-grid select { background: var(--white); border: 1px solid var(--line); min-height: 42px; padding: 8px 10px; }
@@ -285,6 +291,9 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 3px solid 
 .pattern-assessment-workspace { max-width: 1120px; }
 .pattern-assessment-columns { display: grid; gap: 16px; grid-template-columns: minmax(280px, .9fr) minmax(420px, 1.1fr); }
 .pattern-assessment-columns .assessment-question { min-height: 620px; }
+.pattern-assessment-columns .assessment-code-editor-panel { min-height: 620px; }
+.assessment-editor-save-status { border-bottom: 1px solid var(--border-primary); color: var(--text-secondary); font-size: 11px; min-height: 28px; padding: 6px 12px; }
+.assessment-editor-save-status [role='alert'] { color: var(--status-danger); }
 .assessment-summary-cards { display: grid; gap: 10px; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 24px; }
 .assessment-summary-cards article { border: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; padding: 16px; }
 .assessment-summary-cards span { color: var(--muted); font-size: 12px; }
