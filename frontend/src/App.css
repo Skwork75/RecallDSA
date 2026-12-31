@@ -289,8 +289,9 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 3px solid 
 .assessment-breakdown, .assessment-missed { margin-top: 30px; }
 .assessment-breakdown h3, .assessment-missed h3 { font-family: 'Fraunces', serif; font-size: 22px; }
 .assessment-breakdown-row { border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; padding: 12px 0; }
-.assessment-missed > a { border-bottom: 1px solid var(--line); color: var(--ink); display: flex; justify-content: space-between; gap: 12px; padding: 13px 0; text-decoration: none; }
-.assessment-missed > a span { color: var(--muted); font-size: 12px; }
+.assessment-missed > article { border-bottom: 1px solid var(--line); display: grid; gap: 6px 12px; grid-template-columns: 1fr auto; padding: 13px 0; }
+.assessment-missed > article > span { color: var(--muted); font-size: 12px; }
+.assessment-missed .assessment-problem-link { grid-column: 1 / -1; margin-top: 0; }
 .assessment-history-list { display: grid; gap: 10px; margin: 24px 0; }
 .assessment-history-item { align-items: center; background: var(--white); border: 1px solid var(--line); color: var(--ink); cursor: pointer; display: grid; gap: 12px; grid-template-columns: 1fr auto auto; padding: 16px 20px; text-align: left; }
 .assessment-history-item.selected { border-color: var(--green); }

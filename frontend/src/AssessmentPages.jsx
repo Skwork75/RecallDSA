@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import toast from 'react-hot-toast'
 import Editor from '@monaco-editor/react'
-import { useParams, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom'
 import { useAuth } from './context/useAuth.js'
 import { formatTime } from './assessmentUtils.js'
 import './CodeEditorPage.css'
@@ -17,6 +17,21 @@ function readableProblemDescription(description) {
   const parsed = new DOMParser().parseFromString(withParagraphBreaks, 'text/html')
   return parsed.body.textContent?.replace(/\u00a0/g, ' ').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim()
     || 'No problem statement has been added yet.'
+}
+
+function AssessmentEditorLink({ assessmentId, problem, activeIndex, children = 'Open in RecallDSA editor' }) {
+  return (
+    <Link
+      className="assessment-problem-link"
+      state={{
+        returnTo: `/assessments/${assessmentId}`,
+        returnState: { activeIndex },
+      }}
+      to={`/problems/${problem.id}/code`}
+    >
+      {children}
+    </Link>
+  )
 }
 
 export function AssessmentResults({ assessment }) {
@@ -64,6 +79,7 @@ export function AssessmentResults({ assessment }) {
           <article key={entry.id}>
             <div><strong>{index + 1}. {entry.problem.title}</strong><span>{entry.problem.difficulty}</span></div>
             <p>{entry.status.replace('_', ' ')} · {entry.time_spent_seconds}s · {entry.submission_count} submission{entry.submission_count === 1 ? '' : 's'}</p>
+            <AssessmentEditorLink assessmentId={assessment.id} activeIndex={index} problem={entry.problem} />
             {entry.submissions?.length > 0 && (
               <details>
                 <summary>Review submitted code</summary>
@@ -83,9 +99,15 @@ export function AssessmentResults({ assessment }) {
         {missed.length === 0
           ? <p>Excellent work—you solved every problem.</p>
           : missed.map(({ id, problem }) => (
-            <a href={problem.link} key={id} rel="noreferrer" target="_blank">
-              {problem.title} <span>{problem.pattern?.p_name || 'Uncategorized'} · {problem.difficulty}</span>
-            </a>
+            <article key={id}>
+              <strong>{problem.title}</strong>
+              <span>{problem.pattern?.p_name || 'Uncategorized'} · {problem.difficulty}</span>
+              <AssessmentEditorLink
+                assessmentId={assessment.id}
+                activeIndex={assessment.problems.findIndex((entry) => entry.id === id)}
+                problem={problem}
+              />
+            </article>
           ))}
       </div>
     </section>
@@ -657,8 +679,13 @@ function PatternAssessmentWorkspace({ assessment, setAssessment, authenticatedRe
 export function AssessmentView() {
   const { authenticatedRequest } = useAuth()
   const { id } = useParams()
+  const location = useLocation()
   const [assessment, setAssessment] = useState(null)
-  const [activeIndex, setActiveIndex] = useState(0)
+  const [activeIndex, setActiveIndex] = useState(() => (
+    Number.isInteger(location.state?.activeIndex) && location.state.activeIndex >= 0
+      ? location.state.activeIndex
+      : 0
+  ))
   const [secondsLeft, setSecondsLeft] = useState(0)
   const [loading, setLoading] = useState(true)
   const [submitting, setSubmitting] = useState(false)
@@ -791,8 +818,8 @@ export function AssessmentView() {
               <article className="assessment-question">
                 <div className="assessment-card-header"><span className={`difficulty-dot ${difficultyStyles[activeEntry.problem.difficulty]}`} /><span className="difficulty-label">{activeEntry.problem.difficulty}</span><span className="question-number">{activeEntry.problem.pattern?.p_name || 'Uncategorized'}</span></div>
                 <h2>{activeEntry.problem.title}</h2>
-                <p>Try the problem, then record whether you solved it from memory.</p>
-                <a className="assessment-problem-link" href={activeEntry.problem.link} rel="noreferrer" target="_blank">Open problem ↗</a>
+                <p>Open the problem in your editor, then return here to record your result.</p>
+                <AssessmentEditorLink assessmentId={assessment.id} activeIndex={activeIndex} problem={activeEntry.problem} />
                 <div className="assessment-answer-actions">
                   <button className={`assessment-answer solved ${activeEntry.status === 'solved' ? 'selected' : ''}`} disabled={submitting} onClick={() => answer('solved')} type="button"><span aria-hidden="true">✓</span><span>Solved</span></button>
                   <button className={`assessment-answer missed ${activeEntry.status === 'missed' ? 'selected' : ''}`} disabled={submitting} onClick={() => answer('missed')} type="button"><span aria-hidden="true">✗</span><span>Missed</span></button>

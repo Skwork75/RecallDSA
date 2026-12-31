@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import Editor from '@monaco-editor/react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useLocation, useParams } from 'react-router-dom'
 import toast from 'react-hot-toast'
 import { useAuth } from './context/useAuth.js'
 import './CodeEditorPage.css'
@@ -28,6 +28,7 @@ function problemText(description) {
 
 export default function CodeEditorPage() {
   const { id } = useParams()
+  const location = useLocation()
   const { user, authenticatedRequest } = useAuth()
   const [problem, setProblem] = useState(null)
   const [code, setCode] = useState('')
@@ -40,6 +41,13 @@ export default function CodeEditorPage() {
   const [busy, setBusy] = useState('')
   const [executionError, setExecutionError] = useState('')
   const draftKey = `recalldsa-code-draft:${user?.id || 'user'}:${id}`
+  const assessmentReturnPath = typeof location.state?.returnTo === 'string'
+    && /^\/assessments\/\d+$/.test(location.state.returnTo)
+    ? location.state.returnTo
+    : null
+  const backLink = assessmentReturnPath
+    ? { pathname: assessmentReturnPath, state: location.state.returnState }
+    : `/problems/${id}`
 
   useEffect(() => {
     let active = true
@@ -136,7 +144,7 @@ export default function CodeEditorPage() {
   return (
     <main className="code-workspace">
       <header className="code-workspace-header">
-        <div><Link className="back-link" to={`/problems/${problem.id}`}>← Problem overview</Link><h1>{problem.title}</h1></div>
+        <div><Link className="back-link" to={backLink}>{assessmentReturnPath ? '← Back to assessment' : '← Problem overview'}</Link><h1>{problem.title}</h1></div>
         <span className={`code-difficulty ${problem.difficulty.toLowerCase()}`}>{problem.difficulty}</span>
       </header>
 
