@@ -14,14 +14,22 @@ function SheetProgress({ tracked, total }) {
   )
 }
 
-function isImportRowReady(row) {
+function getImportRowIssues(row) {
+  const issues = []
+  if (!row.title?.trim() || row.title.length > 255) issues.push('Enter a problem title under 256 characters.')
+  if (!/^\d+$/.test(String(row.leetcode_id || '')) || Number(row.leetcode_id) < 1) issues.push('Enter a positive whole-number LeetCode ID.')
   const validUrl = /^https?:\/\/(?:www\.)?leetcode\.com\/problems\/[a-z0-9-]+\/?(?:[?#].*)?$/i.test(row.url || '')
-  const validId = /^\d+$/.test(String(row.leetcode_id || '')) && Number(row.leetcode_id) > 0
-  const validDifficulty = ['Easy', 'Medium', 'Hard'].includes(row.difficulty)
-  const confirmedPossibleMatch = row.status !== 'possible_match'
-    || (row.matched_problem_id && row.confirmed_match)
-  return Boolean(row.title?.trim() && row.title.length <= 255 && validId && validUrl && validDifficulty
-    && row.status !== 'duplicate' && confirmedPossibleMatch)
+  if (!validUrl) issues.push('Enter a valid LeetCode problem URL.')
+  if (!['Easy', 'Medium', 'Hard'].includes(row.difficulty)) issues.push('Choose Easy, Medium, or Hard difficulty.')
+  if (row.status === 'duplicate') issues.push('This problem duplicates another selected row.')
+  if (row.status === 'possible_match' && !(row.matched_problem_id && row.confirmed_match)) {
+    issues.push('Choose and confirm the suggested catalog match.')
+  }
+  return issues
+}
+
+function isImportRowReady(row) {
+  return getImportRowIssues(row).length === 0
 }
 
 export function SheetExplorer() {
@@ -177,7 +185,8 @@ export function SheetExplorer() {
             <div className="sheet-import-rows">
               {importRows.map((row, index) => (
                 <article className="sheet-import-row" key={`${row.row_number}-${index}`}>
-                  <label><input checked={row.selected} disabled={!isImportRowReady(row)} onChange={(event) => updateImportRow(index, { selected: event.target.checked })} type="checkbox" /> Row {row.row_number} · {row.status.replaceAll('_', ' ')}</label>
+                  <label><input checked={row.selected} disabled={!isImportRowReady(row)} onChange={(event) => updateImportRow(index, { selected: event.target.checked })} type="checkbox" /> Row {row.row_number} · {isImportRowReady(row) && ['invalid', 'missing_metadata'].includes(row.status) ? 'ready to import' : row.status.replaceAll('_', ' ')}</label>
+                  {getImportRowIssues(row).length > 0 && <p className="sheet-import-row-issues">{getImportRowIssues(row).join(' ')}</p>}
                   <div className="sheet-import-fields">
                     <label>Title<input onChange={(event) => updateImportRow(index, { title: event.target.value })} value={row.title} /></label>
                     <label>LeetCode ID<input inputMode="numeric" onChange={(event) => updateImportRow(index, { leetcode_id: event.target.value })} value={row.leetcode_id} /></label>

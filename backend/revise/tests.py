@@ -1864,6 +1864,24 @@ class UserSheetImportTests(APITestCase):
 		self.assertEqual(response.status_code, 200)
 		self.assertEqual(len(response.json()['rows']), 630)
 
+	def test_csv_preview_normalizes_common_export_values_instead_of_marking_them_invalid(self):
+		upload = SimpleUploadedFile(
+			'export.csv',
+			b'Problem #,Problem Name,Problem Link,Level\n1.0,11 | Two Sum,[Two Sum](https://leetcode.com/problems/two-sum/description/),M\n',
+			content_type='text/csv',
+		)
+
+		response = self.client.post('/api/sheets/import/preview/', {'file': upload}, format='multipart')
+
+		self.assertEqual(response.status_code, 200)
+		row = response.json()['rows'][0]
+		self.assertEqual(row['status'], 'new')
+		self.assertTrue(row['selected'])
+		self.assertEqual(row['title'], 'Two Sum')
+		self.assertEqual(row['leetcode_id'], '1')
+		self.assertEqual(row['url'], 'https://leetcode.com/problems/two-sum/')
+		self.assertEqual(row['difficulty'], 'Medium')
+
 	def test_csv_preview_completes_metadata_from_an_exact_catalog_title(self):
 		existing = Problem.objects.create(
 			title='Catalog Match from Title',
@@ -1961,6 +1979,19 @@ class UserSheetImportTests(APITestCase):
 
 
 class SheetImportParserTests(SimpleTestCase):
+	def test_csv_does_not_infer_problem_urls_from_titles_or_difficulty(self):
+		upload = SimpleUploadedFile(
+			'title-and-level.csv',
+			b'Question Name,Level\nCatalog Match from Title,Medium\n',
+			content_type='text/csv',
+		)
+
+		_, _, rows = parse_sheet_upload(upload)
+
+		self.assertEqual(rows[0]['title'], 'Catalog Match from Title')
+		self.assertEqual(rows[0]['difficulty'], 'Medium')
+		self.assertEqual(rows[0]['url'], '')
+
 	def test_csv_headers_with_different_names_map_to_problem_fields(self):
 		upload = SimpleUploadedFile(
 			'alternate-headers.csv',
@@ -1984,6 +2015,20 @@ class SheetImportParserTests(SimpleTestCase):
 
 		self.assertEqual(rows[0]['title'], 'K Pairs with Smallest Sums')
 		self.assertEqual(rows[0]['leetcode_id'], '')
+
+	def test_csv_normalizes_markdown_urls_formatted_ids_and_difficulty_abbreviations(self):
+		upload = SimpleUploadedFile(
+			'common-export-values.csv',
+			b'Problem #,Problem Name,Problem Link,Level\n1.0,11 | Two Sum,[Two Sum](https://leetcode.com/problems/two-sum/description/),M\n',
+			content_type='text/csv',
+		)
+
+		_, _, rows = parse_sheet_upload(upload)
+
+		self.assertEqual(rows[0]['title'], 'Two Sum')
+		self.assertEqual(rows[0]['leetcode_id'], '1')
+		self.assertEqual(rows[0]['url'], 'https://leetcode.com/problems/two-sum/')
+		self.assertEqual(rows[0]['difficulty'], 'Medium')
 
 	def test_json_sheet_metadata_and_problem_rows_are_parsed(self):
 		upload = SimpleUploadedFile(

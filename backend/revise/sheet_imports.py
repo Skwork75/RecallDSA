@@ -1,4 +1,5 @@
 import csv
+import html
 import io
 import json
 import re
@@ -23,15 +24,15 @@ def _normalize_row(row):
         if role and value not in (None, '') and role not in columns:
             columns[role] = value
 
-    url = str(columns.get('url') or '').strip()
+    url = _normalize_problem_url(columns.get('url'))
     if not url:
         url = next(
             (
-                match.group(0)
+                normalized_url
                 for value in row.values()
-                if isinstance(value, str)
-                for match in [re.search(r'https?://(?:www\.)?leetcode\.com/problems/[\w-]+/?', value, re.I)]
-                if match
+                if re.search(r'leetcode\.(?:com|cn)/problems/', str(value), re.I)
+                for normalized_url in [_normalize_problem_url(value)]
+                if normalized_url
             ),
             '',
         )
@@ -42,13 +43,57 @@ def _normalize_row(row):
     elif not isinstance(patterns, list):
         patterns = []
     return {
-        'title': str(columns.get('title') or '').strip(),
-        'leetcode_id': str(columns.get('leetcode_id') or '').strip(),
+        'title': _normalize_title(columns.get('title')),
+        'leetcode_id': _normalize_leetcode_id(columns.get('leetcode_id')),
         'url': url,
-        'difficulty': str(columns.get('difficulty') or '').strip().title(),
+        'difficulty': _normalize_difficulty(columns.get('difficulty')),
         'patterns': [str(pattern).strip() for pattern in patterns if str(pattern).strip()],
         'category': str(columns.get('category') or '').strip(),
     }
+
+
+def _normalize_title(value):
+    title = re.sub(r'\s+', ' ', str(value or '')).strip()
+    title = re.sub(r'^\s*#?\d{1,5}\s*(?:\||[.)])\s*', '', title)
+    title = re.sub(r'\s*[|–-]\s*(?:Easy|Medium|Hard)\s*$', '', title, flags=re.I)
+    return title.strip()
+
+
+def _normalize_leetcode_id(value):
+    text = unicodedata.normalize('NFKC', str(value or '')).strip()
+    match = re.fullmatch(r'(?:(?:leetcode|leet\s*code|lc)\s*)?#?\s*(\d[\d,]*)(?:\.0+)?', text, re.I)
+    return match.group(1).replace(',', '') if match else text
+
+
+def _normalize_difficulty(value):
+    text = re.sub(r'[^a-z]+', ' ', str(value or '').casefold()).strip()
+    levels = {
+        'easy': ('easy', 'beginner', 'e'),
+        'medium': ('medium', 'intermediate', 'mid', 'm'),
+        'hard': ('hard', 'difficult', 'advanced', 'h'),
+    }
+    matches = [
+        level
+        for level, aliases in levels.items()
+        if any(re.search(rf'\b{re.escape(alias)}\b', text) for alias in aliases)
+    ]
+    return matches[0].title() if len(matches) == 1 else ''
+
+
+def _normalize_problem_url(value):
+    if not value:
+        return ''
+    text = html.unescape(str(value)).strip()
+    match = re.search(
+        r'(?:https?://)?(?:www\.)?leetcode\.(?:com|cn)/problems/([a-z0-9-]+)(?:/description)?/?',
+        text,
+        re.I,
+    )
+    if match:
+        return f'https://leetcode.com/problems/{match.group(1).lower()}/'
+    if re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', text, re.I):
+        return f'https://leetcode.com/problems/{text.lower()}/'
+    return ''
 
 
 def _normalized_header(value):

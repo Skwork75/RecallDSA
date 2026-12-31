@@ -1479,9 +1479,14 @@ def _problem_slug_from_url(value):
     if not value:
         return None
     parsed = urlparse(value)
-    if parsed.scheme not in ('http', 'https') or parsed.hostname not in ('leetcode.com', 'www.leetcode.com'):
+    if parsed.scheme not in ('http', 'https') or parsed.hostname not in (
+        'leetcode.com',
+        'www.leetcode.com',
+        'leetcode.cn',
+        'www.leetcode.cn',
+    ):
         return None
-    match = re.match(r'^/problems/([a-z0-9-]+)/?$', parsed.path, re.I)
+    match = re.match(r'^/problems/([a-z0-9-]+)(?:/description)?/?$', parsed.path, re.I)
     return match.group(1).lower() if match else None
 
 
@@ -1587,12 +1592,24 @@ def _preview_import_rows(rows):
             )
             or _normalized_sheet_title(title) != _normalized_sheet_title(problem.title)
         )
-        invalid = (
-            not title
-            or bool(original_id and (not original_id.isdigit() or int(original_id) < 1))
-            or bool(original_url and not _problem_slug_from_url(original_url))
-            or bool(row.get('difficulty') and str(row.get('difficulty')).strip().title() not in ('Easy', 'Medium', 'Hard'))
-        )
+        validation_errors = []
+        if not title:
+            validation_errors.append('Problem title is missing.')
+        if original_id and (not original_id.isdigit() or int(original_id) < 1):
+            validation_errors.append('LeetCode ID must be a positive whole number.')
+        if original_url and not _problem_slug_from_url(original_url):
+            validation_errors.append('Problem URL must be a LeetCode problem link.')
+        original_difficulty = str(row.get('difficulty') or '').strip().title()
+        if row.get('difficulty') and original_difficulty not in ('Easy', 'Medium', 'Hard'):
+            validation_errors.append('Difficulty must be Easy, Medium, or Hard.')
+        invalid = bool(validation_errors)
+        missing_fields = []
+        if not raw_id:
+            missing_fields.append('LeetCode ID')
+        if not _problem_slug_from_url(url):
+            missing_fields.append('LeetCode URL')
+        if difficulty not in ('Easy', 'Medium', 'Hard'):
+            missing_fields.append('difficulty')
         missing = not raw_id or not _problem_slug_from_url(url) or difficulty not in ('Easy', 'Medium', 'Hard')
         if invalid:
             status_value = 'invalid'
@@ -1613,6 +1630,8 @@ def _preview_import_rows(rows):
             **resolved_row,
             'row_number': index + 1,
             'status': status_value,
+            'validation_errors': validation_errors,
+            'missing_fields': missing_fields,
             'match_type': match_type,
             'existing_problem': (
                 {
