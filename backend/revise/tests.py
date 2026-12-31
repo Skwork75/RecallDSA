@@ -1847,6 +1847,23 @@ class UserSheetImportTests(APITestCase):
 		self.assertEqual(sheet.problems.get().category, 'Two Pointers')
 		self.assertFalse(sheet.problems.get().problem.patterns.exists())
 
+	def test_csv_preview_accepts_630_rows(self):
+		rows = ['title,leetcode_id,url,difficulty']
+		rows.extend(
+			f'Imported Problem {index},{300000 + index},https://leetcode.com/problems/imported-problem-{index}/,Easy'
+			for index in range(630)
+		)
+		upload = SimpleUploadedFile(
+			'large-practice.csv',
+			('\n'.join(rows) + '\n').encode('utf-8'),
+			content_type='text/csv',
+		)
+
+		response = self.client.post('/api/sheets/import/preview/', {'file': upload}, format='multipart')
+
+		self.assertEqual(response.status_code, 200)
+		self.assertEqual(len(response.json()['rows']), 630)
+
 	def test_invalid_selected_import_row_does_not_create_partial_data(self):
 		rows = [
 			{

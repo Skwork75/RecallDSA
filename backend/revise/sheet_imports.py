@@ -7,7 +7,7 @@ from xml.etree import ElementTree
 
 
 MAX_SHEET_UPLOAD_BYTES = 10 * 1024 * 1024
-MAX_SHEET_ROWS = 500
+MAX_SHEET_ROWS = 1000
 SUPPORTED_SHEET_EXTENSIONS = {'.csv', '.json', '.pdf', '.docx'}
 
 

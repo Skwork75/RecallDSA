@@ -92,7 +92,7 @@ Authenticated API endpoints:
 - `POST /api/assessments/preview/` and `POST /api/assessments/create/` — create an assessment with `source_type` set to `all`, `patterns`, `sheet`, `problem_set`, or `custom`
 - `POST /api/problems/revision-sheet/` — generate Python solutions and at least two test cases for 1–5 tracked problem IDs
 
-User-uploaded sheets are private by default. Import previews require users to confirm ambiguous catalog matches; uploaded pattern labels are kept on the sheet instead of changing shared catalog patterns. Uploads are limited to 10 MB and 500 rows. PDF import extracts selectable text only; scanned PDFs require OCR and are rejected. Install `pypdf` in the backend environment to enable PDF imports:
+User-uploaded sheets are private by default. Import previews require users to confirm ambiguous catalog matches; uploaded pattern labels are kept on the sheet instead of changing shared catalog patterns. Uploads are limited to 10 MB and 1,000 rows. PDF import extracts selectable text only; scanned PDFs require OCR and are rejected. Install `pypdf` in the backend environment to enable PDF imports:
 
 ```powershell
 python -m pip install pypdf
