@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import toast from 'react-hot-toast'
+import Editor from '@monaco-editor/react'
+import { useParams } from 'react-router-dom'
 import { useAuth } from './context/useAuth.js'
 import { formatTime } from './assessmentUtils.js'
 
@@ -32,6 +34,91 @@ export function AssessmentResults({ assessment }) {
             </a>
           ))}
       </div>
+    </section>
+  )
+}
+
+export function AssessmentCreator({ onCreated }) {
+  const { authenticatedRequest } = useAuth()
+  const [patterns, setPatterns] = useState([])
+  const [selected, setSelected] = useState([])
+  const [difficulty, setDifficulty] = useState('Mixed')
+  const [questionCount, setQuestionCount] = useState(5)
+  const [duration, setDuration] = useState(60)
+  const [includeSolved, setIncludeSolved] = useState(false)
+  const [avoidAttempted, setAvoidAttempted] = useState(true)
+  const [randomize, setRandomize] = useState(true)
+  const [preview, setPreview] = useState(null)
+  const [loading, setLoading] = useState(false)
+
+  useEffect(() => {
+    authenticatedRequest('/api/patterns/').then(setPatterns).catch((error) => toast.error(error.message))
+  }, [authenticatedRequest])
+
+  useEffect(() => {
+    if (!selected.length) { setPreview(null); return undefined }
+    const timeout = window.setTimeout(() => {
+      authenticatedRequest('/api/assessments/preview/', {
+        method: 'POST',
+        body: JSON.stringify({
+          pattern_ids: selected,
+          difficulty,
+          include_solved: includeSolved,
+          avoid_attempted: avoidAttempted,
+        }),
+      }).then(setPreview).catch((error) => toast.error(error.message))
+    }, 250)
+    return () => window.clearTimeout(timeout)
+  }, [authenticatedRequest, selected, difficulty, includeSolved, avoidAttempted])
+
+  const togglePattern = (id) => setSelected((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id])
+
+  const create = async () => {
+    setLoading(true)
+    try {
+      const assessment = await authenticatedRequest('/api/assessments/create/', {
+        method: 'POST',
+        body: JSON.stringify({
+          pattern_ids: selected,
+          difficulty,
+          question_count: questionCount,
+          duration_minutes: duration,
+          include_solved: includeSolved,
+          avoid_attempted: avoidAttempted,
+          randomize: randomize,
+        }),
+      })
+      onCreated?.(assessment)
+    } catch (error) {
+      toast.error(error.message)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  return (
+    <section className="pattern-assessment-builder">
+      <div className="section-heading"><div><p className="eyebrow">CUSTOM ASSESSMENT</p><h2>Build a pattern test</h2></div></div>
+      <h3>DSA patterns</h3>
+      <div className="pattern-selection-grid">
+        {patterns.map((pattern) => (
+          <button className={selected.includes(pattern.id) ? 'selected' : ''} key={pattern.id} onClick={() => togglePattern(pattern.id)} type="button">
+            {pattern.p_name}
+          </button>
+        ))}
+      </div>
+      <div className="assessment-config-grid">
+        <label>Difficulty<select value={difficulty} onChange={(event) => setDifficulty(event.target.value)}><option>Easy</option><option>Medium</option><option>Hard</option><option>Mixed</option></select></label>
+        <label>Questions<select value={questionCount} onChange={(event) => setQuestionCount(Number(event.target.value))}>{[5, 10, 15, 20].map((count) => <option key={count} value={count}>{count}</option>)}</select></label>
+        <label>Duration<select value={duration} onChange={(event) => setDuration(event.target.value === 'none' ? null : Number(event.target.value))}><option value="30">30 minutes</option><option value="45">45 minutes</option><option value="60">60 minutes</option><option value="90">90 minutes</option><option value="none">No time limit</option></select></label>
+      </div>
+      <div className="assessment-toggle-grid">
+        <label><input checked={includeSolved} onChange={(event) => setIncludeSolved(event.target.checked)} type="checkbox" />Include previously solved</label>
+        <label><input checked={avoidAttempted} onChange={(event) => setAvoidAttempted(event.target.checked)} type="checkbox" />Avoid previously attempted</label>
+        <label><input checked={randomize} onChange={(event) => setRandomize(event.target.checked)} type="checkbox" />Randomize questions</label>
+      </div>
+      {preview && <p className="assessment-availability">{preview.available} questions available</p>}
+      <button className="primary-button" disabled={!selected.length || loading || (preview?.available ?? 0) < questionCount} onClick={create} type="button">{loading ? 'Creating...' : 'Create assessment'}</button>
     </section>
   )
 }
@@ -97,8 +184,155 @@ export function AssessmentCard() {
   )
 }
 
+function PatternAssessmentWorkspace({ assessment, setAssessment, authenticatedRequest }) {
+  const [activeIndex, setActiveIndex] = useState(0)
+  const [secondsLeft, setSecondsLeft] = useState(0)
+  const [busy, setBusy] = useState('')
+  const [result, setResult] = useState(null)
+  const [submissionError, setSubmissionError] = useState('')
+  const finishing = useRef(false)
+
+  const entry = assessment?.problems?.[activeIndex]
+  const saveCode = async (code) => {
+    if (!entry) return
+    setAssessment((current) => ({
+      ...current,
+      problems: current.problems.map((item) => item.id === entry.id ? { ...item, draft_code: code } : item),
+    }))
+    await authenticatedRequest(`/api/assessments/${assessment.id}/draft/`, {
+      method: 'POST',
+      body: JSON.stringify({ problem_id: entry.problem.id, code }),
+    }).catch(() => {})
+  }
+
+  const start = async () => {
+    const started = await authenticatedRequest(`/api/assessments/${assessment.id}/start/`, { method: 'POST' })
+    setAssessment(started)
+  }
+
+  const finish = useCallback(async () => {
+    if (finishing.current) return
+    finishing.current = true
+    try {
+      const completed = await authenticatedRequest(`/api/assessments/${assessment.id}/complete/`, { method: 'POST' })
+      setAssessment(completed)
+    } finally {
+      finishing.current = false
+    }
+  }, [assessment?.id, authenticatedRequest, setAssessment])
+
+  useEffect(() => {
+    if (assessment.status !== 'in_progress') return undefined
+    if (assessment.deadline) {
+      const update = () => {
+        const remaining = Math.max(0, Math.ceil((new Date(assessment.deadline).getTime() - Date.now()) / 1000))
+        setSecondsLeft(remaining)
+        if (remaining === 0) finish()
+      }
+      update()
+      const timer = window.setInterval(update, 1000)
+      return () => window.clearInterval(timer)
+    }
+    return undefined
+  }, [assessment.status, assessment.deadline, finish])
+
+  useEffect(() => {
+    if (!entry || assessment.status !== 'in_progress') return
+    authenticatedRequest(`/api/assessments/${assessment.id}/visit/`, {
+      method: 'POST',
+      body: JSON.stringify({ problem_id: entry.problem.id, seconds: 0 }),
+    }).catch(() => {})
+  }, [activeIndex])
+
+  const run = async (endpoint, mode) => {
+    setBusy(mode)
+    setSubmissionError('')
+    setResult(null)
+    try {
+      const response = await authenticatedRequest(endpoint, {
+        method: 'POST',
+        body: JSON.stringify({ code: entry.draft_code }),
+      })
+      setResult(response)
+    } catch (error) {
+      setSubmissionError(error.message)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const submit = async () => {
+    setBusy('submit')
+    setSubmissionError('')
+    try {
+      const response = await authenticatedRequest(`/api/assessments/${assessment.id}/submit-question/`, {
+        method: 'POST',
+        body: JSON.stringify({ problem_id: entry.problem.id, code: entry.draft_code }),
+      })
+      setResult(response)
+      setAssessment((current) => ({
+        ...current,
+        problems: current.problems.map((item) => item.id === response.entry.id ? response.entry : item),
+      }))
+      toast.success(response.all_passed ? 'Accepted' : 'Not all test cases passed')
+    } catch (error) {
+      setSubmissionError(error.message)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  if (assessment.status === 'scheduled') {
+    return (
+      <section className="assessment-start-panel">
+        <p className="eyebrow">PATTERN ASSESSMENT</p>
+        <h1>Ready to test your DSA patterns?</h1>
+        <p>{assessment.total_problems} questions · {assessment.time_limit_minutes ? `${assessment.time_limit_minutes} minutes` : 'No time limit'}</p>
+        <button className="primary-button" onClick={start} type="button">Start assessment</button>
+      </section>
+    )
+  }
+
+  if (assessment.status === 'completed') return <AssessmentResults assessment={assessment} />
+  if (!entry) return <div className="empty-state">No questions are available.</div>
+
+  return (
+    <section className="pattern-assessment-workspace">
+      <header className="assessment-test-heading">
+        <div><p className="eyebrow">QUESTION {activeIndex + 1} OF {assessment.total_problems}</p><h1>{entry.problem.title}</h1></div>
+        {assessment.deadline && <strong className={secondsLeft <= 300 ? 'time-warning' : ''}>{formatTime(secondsLeft)}</strong>}
+      </header>
+      <nav className="assessment-problem-nav" aria-label="Assessment question navigation">
+        {assessment.problems.map((item, index) => <button className={`${index === activeIndex ? 'active' : ''} ${item.status}`} key={item.id} onClick={() => setActiveIndex(index)} type="button">{index + 1}</button>)}
+      </nav>
+      <div className="pattern-assessment-columns">
+        <article className="assessment-question">
+          <div className="assessment-card-header"><span>{entry.problem.difficulty}</span>{entry.problem.patterns?.map((pattern) => <span className="question-number" key={pattern.id}>{pattern.p_name}</span>)}</div>
+          <h2>{entry.problem.title}</h2>
+          <p>{entry.problem.description || 'No additional description was provided.'}</p>
+        </article>
+        <section className="code-editor-panel" aria-label="Python code editor">
+          <div className="code-editor-toolbar"><span className="code-language">Python 3</span><div className="code-editor-actions">
+            <button className="code-run-button" disabled={Boolean(busy)} onClick={() => run(`/api/problems/${entry.problem.id}/run/`, 'run')} type="button">Run samples</button>
+            <button className="code-submit-button" disabled={Boolean(busy)} onClick={submit} type="button">{busy === 'submit' ? 'Submitting...' : 'Submit solution'}</button>
+          </div></div>
+          <div className="code-monaco-container"><Editor height="100%" language="python" onChange={(value) => saveCode(value ?? '')} theme="vs-dark" value={entry.draft_code || entry.problem.starter_code || ''} /></div>
+          {submissionError && <p className="code-execution-error" role="alert">{submissionError}</p>}
+          {result && <div className="code-results"><div className={`code-overall-result ${result.status || ''}`}><strong>{result.status || (result.all_passed ? 'Accepted' : 'Attempted')}</strong></div>{(result.results || []).map((item) => <article className={`code-case-result ${item.status}`} key={`${item.case}-${item.name}`}><strong>{item.name}</strong>{item.message && <p>{item.message}</p>}{item.error && <p>{item.error.type}: {item.error.message}</p>}</article>)}</div>}
+        </section>
+      </div>
+      <div className="assessment-test-footer">
+        <button className="secondary-button" disabled={activeIndex === 0} onClick={() => setActiveIndex(activeIndex - 1)} type="button">Previous</button>
+        <button className="secondary-button" disabled={activeIndex === assessment.problems.length - 1} onClick={() => setActiveIndex(activeIndex + 1)} type="button">Next</button>
+        <button className="primary-button" onClick={finish} type="button">Finish assessment</button>
+      </div>
+    </section>
+  )
+}
+
 export function AssessmentView() {
   const { authenticatedRequest } = useAuth()
+  const { id } = useParams()
   const [assessment, setAssessment] = useState(null)
   const [activeIndex, setActiveIndex] = useState(0)
   const [secondsLeft, setSecondsLeft] = useState(0)
@@ -126,12 +360,12 @@ export function AssessmentView() {
 
   useEffect(() => {
     let active = true
-    authenticatedRequest('/api/assessments/current/')
+    authenticatedRequest(id ? `/api/assessments/${id}/` : '/api/assessments/current/')
       .then((data) => { if (active) setAssessment(data) })
       .catch((requestError) => { if (active) setError(requestError.message) })
       .finally(() => { if (active) setLoading(false) })
     return () => { active = false }
-  }, [authenticatedRequest, retryCount])
+  }, [authenticatedRequest, retryCount, id])
 
   const retryAssessment = () => {
     setAssessment(null)
@@ -194,6 +428,10 @@ export function AssessmentView() {
   return (
     <main className="assessment-page">
       <div className="assessment-page-content">
+        {assessment?.selected_patterns?.length > 0 && (
+          <PatternAssessmentWorkspace assessment={assessment} authenticatedRequest={authenticatedRequest} setAssessment={setAssessment} />
+        )}
+        {(!assessment?.selected_patterns?.length) && <>
         {loading && <div className="empty-state">Loading assessment...</div>}
         {error && <div className="empty-state error-state assessment-error" role="alert"><p>{error}</p><button className="secondary-button" disabled={loading} onClick={retryAssessment} type="button">{loading ? 'Retrying...' : 'Try again'}</button></div>}
         {!loading && !error && !assessment && <div className="empty-state">No assessment is available this week. <a href="/">Return to your dashboard</a>.</div>}
@@ -245,6 +483,7 @@ export function AssessmentView() {
           </section>
         )}
         {assessment?.status === 'completed' && <AssessmentResults assessment={assessment} />}
+        </>}
       </div>
     </main>
   )

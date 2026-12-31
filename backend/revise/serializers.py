@@ -302,7 +302,7 @@ class AssessmentProblemSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = AssessmentProblem
-        fields = ['id', 'problem', 'status', 'answered_at']
+        fields = ['id', 'problem', 'status', 'answered_at', 'display_order', 'draft_code', 'time_spent_seconds', 'submission_count']
 
 
 class AssessmentSerializer(serializers.ModelSerializer):
@@ -321,6 +321,10 @@ class AssessmentSerializer(serializers.ModelSerializer):
             'score_percentage',
             'total_problems',
             'trigger_problem_count',
+            'selected_patterns',
+            'difficulty',
+            'configuration',
+            'deadline',
             'problems',
             'pattern_breakdown',
         ]

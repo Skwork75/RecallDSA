@@ -35,6 +35,7 @@ from .serializers import (
 from .models import (
     Assessment,
     AssessmentProblem,
+    AssessmentSubmission,
     CodeSubmission,
     LeetCodeSyncedProblem,
     Problem,
@@ -1848,6 +1849,286 @@ def dashboard_stats(request):
     })
 
 
+def _assessment_filtered_problems(pattern_ids, difficulty, include_solved, avoid_attempted, user):
+    queryset = Problem.objects.filter(
+        test_cases__isnull=False,
+        starter_code__gt='',
+        execution_config__isnull=False,
+    ).distinct()
+    if pattern_ids:
+        queryset = queryset.filter(Q(pattern_id__in=pattern_ids) | Q(patterns__id__in=pattern_ids)).distinct()
+    if difficulty != 'Mixed':
+        queryset = queryset.filter(difficulty=difficulty)
+    if not include_solved:
+        solved = UserProblem.objects.filter(user=user, solved=True, problem_id=OuterRef('pk'))
+        queryset = queryset.annotate(is_solved=Exists(solved)).filter(is_solved=False)
+    if avoid_attempted:
+        queryset = queryset.exclude(code_submissions__user=user)
+    return queryset
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def assessment_preview(request):
+    pattern_ids = request.data.get('pattern_ids', [])
+    if not isinstance(pattern_ids, list) or any(type(value) is not int for value in pattern_ids):
+        return Response({'detail': 'pattern_ids must be a list of pattern IDs.'}, status=status.HTTP_400_BAD_REQUEST)
+    difficulty = request.data.get('difficulty', 'Mixed')
+    if difficulty not in ('Easy', 'Medium', 'Hard', 'Mixed'):
+        return Response({'detail': 'Invalid difficulty.'}, status=status.HTTP_400_BAD_REQUEST)
+    include_solved = bool(request.data.get('include_solved', False))
+    avoid_attempted = bool(request.data.get('avoid_attempted', True))
+    available = _assessment_filtered_problems(
+        pattern_ids, difficulty, include_solved, avoid_attempted, request.user
+    ).count()
+    by_difficulty = dict(
+        _assessment_filtered_problems(pattern_ids, 'Mixed', include_solved, avoid_attempted, request.user)
+        .values('difficulty').annotate(count=Count('id')).values_list('difficulty', 'count')
+    )
+    return Response({'available': available, 'difficulty_breakdown': by_difficulty})
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+@transaction.atomic
+def create_assessment(request):
+    pattern_ids = request.data.get('pattern_ids', [])
+    if not isinstance(pattern_ids, list) or not pattern_ids or any(type(value) is not int for value in pattern_ids):
+        return Response({'detail': 'Select at least one valid pattern.'}, status=status.HTTP_400_BAD_REQUEST)
+    valid_ids = set(Pattern.objects.filter(id__in=pattern_ids).values_list('id', flat=True))
+    if valid_ids != set(pattern_ids):
+        return Response({'detail': 'One or more selected patterns do not exist.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    difficulty = request.data.get('difficulty', 'Mixed')
+    question_count = request.data.get('question_count', 5)
+    duration = request.data.get('duration_minutes')
+    if difficulty not in ('Easy', 'Medium', 'Hard', 'Mixed'):
+        return Response({'detail': 'Invalid difficulty.'}, status=status.HTTP_400_BAD_REQUEST)
+    if type(question_count) is not int or question_count not in (5, 10, 15, 20):
+        return Response({'detail': 'Question count must be 5, 10, 15, or 20.'}, status=status.HTTP_400_BAD_REQUEST)
+    if duration not in (30, 45, 60, 90, None):
+        return Response({'detail': 'Invalid test duration.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    include_solved = bool(request.data.get('include_solved', False))
+    avoid_attempted = bool(request.data.get('avoid_attempted', True))
+    randomize = bool(request.data.get('randomize', True))
+    candidates = list(_assessment_filtered_problems(
+        pattern_ids, difficulty, include_solved, avoid_attempted, request.user
+    ))
+
+    if difficulty == 'Mixed':
+        buckets = {}
+        for problem in candidates:
+            buckets.setdefault(problem.difficulty, []).append(problem)
+        selected = []
+        levels = ['Easy', 'Medium', 'Hard']
+        index = 0
+        while len(selected) < question_count:
+            available_bucket = False
+            for level in levels:
+                bucket = buckets.get(level, [])
+                if bucket and index < len(bucket):
+                    selected.append(bucket[index])
+                    available_bucket = True
+                    if len(selected) == question_count:
+                        break
+            if not available_bucket:
+                break
+            index += 1
+    else:
+        selected = candidates
+
+    if len(selected) < question_count:
+        return Response({
+            'detail': f'Only {len(selected)} questions are available for these filters.',
+            'available': len(selected),
+        }, status=status.HTTP_400_BAD_REQUEST)
+    if randomize:
+        import random
+        random.shuffle(selected)
+    else:
+        selected = sorted(selected, key=lambda problem: problem.id)
+    selected = selected[:question_count]
+
+    assessment = Assessment.objects.create(
+        user=request.user,
+        time_limit_minutes=duration or 0,
+        total_problems=question_count,
+        selected_patterns=pattern_ids,
+        difficulty=difficulty,
+        configuration={
+            'include_solved': include_solved,
+            'avoid_attempted': avoid_attempted,
+            'randomize': randomize,
+        },
+    )
+    AssessmentProblem.objects.bulk_create([
+        AssessmentProblem(
+            assessment=assessment,
+            problem=problem,
+            display_order=index,
+            status='not_visited',
+            draft_code=problem.starter_code or '',
+        )
+        for index, problem in enumerate(selected, start=1)
+    ])
+    assessment = Assessment.objects.prefetch_related(
+        'problems__problem__pattern', 'problems__problem__patterns'
+    ).get(pk=assessment.pk)
+    return Response(AssessmentSerializer(assessment).data, status=status.HTTP_201_CREATED)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def assessment_detail(request, assessment_id):
+    assessment = Assessment.objects.filter(pk=assessment_id, user=request.user).prefetch_related(
+        'problems__problem__pattern', 'problems__problem__patterns'
+    ).first()
+    if assessment is None:
+        return Response({'detail': 'Assessment not found.'}, status=status.HTTP_404_NOT_FOUND)
+    if assessment.status == 'in_progress' and assessment.deadline and timezone.now() >= assessment.deadline:
+        assessment.status = 'completed'
+        assessment.completed_at = timezone.now()
+        assessment.save(update_fields=['status', 'completed_at'])
+    return Response(AssessmentSerializer(assessment).data)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def save_assessment_draft(request, assessment_id):
+    assessment = Assessment.objects.filter(pk=assessment_id, user=request.user).first()
+    if not assessment or assessment.status != 'in_progress':
+        return Response({'detail': 'Active assessment not found.'}, status=status.HTTP_404_NOT_FOUND)
+    if assessment.deadline and timezone.now() >= assessment.deadline:
+        assessment.status = 'completed'
+        assessment.completed_at = timezone.now()
+        assessment.save(update_fields=['status', 'completed_at'])
+        return Response({'detail': 'Assessment deadline has passed.'}, status=status.HTTP_409_CONFLICT)
+    problem_id = request.data.get('problem_id')
+    code = request.data.get('code')
+    if type(problem_id) is not int or not isinstance(code, str):
+        return Response({'detail': 'problem_id and code are required.'}, status=status.HTTP_400_BAD_REQUEST)
+    entry = AssessmentProblem.objects.filter(assessment=assessment, problem_id=problem_id).first()
+    if not entry:
+        return Response({'detail': 'Problem is not part of this assessment.'}, status=status.HTTP_400_BAD_REQUEST)
+    entry.draft_code = code
+    entry.save(update_fields=['draft_code'])
+    return Response({'saved': True})
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def visit_assessment_question(request, assessment_id):
+    assessment = Assessment.objects.filter(pk=assessment_id, user=request.user).first()
+    if not assessment or assessment.status != 'in_progress':
+        return Response({'detail': 'Active assessment not found.'}, status=status.HTTP_404_NOT_FOUND)
+    problem_id = request.data.get('problem_id')
+    seconds = request.data.get('seconds', 0)
+    entry = AssessmentProblem.objects.filter(assessment=assessment, problem_id=problem_id).first()
+    if not entry:
+        return Response({'detail': 'Problem is not part of this assessment.'}, status=status.HTTP_400_BAD_REQUEST)
+    if type(seconds) is int and seconds > 0:
+        entry.time_spent_seconds += seconds
+    if entry.status == 'not_visited':
+        entry.status = 'visited'
+    entry.save(update_fields=['time_spent_seconds', 'status'])
+    return Response(AssessmentProblemSerializer(entry).data)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+@throttle_classes([CodeExecutionThrottle])
+def submit_assessment_question(request, assessment_id):
+    assessment = Assessment.objects.filter(pk=assessment_id, user=request.user).first()
+    if not assessment or assessment.status != 'in_progress':
+        return Response({'detail': 'Active assessment not found.'}, status=status.HTTP_404_NOT_FOUND)
+    if assessment.deadline and timezone.now() >= assessment.deadline:
+        assessment.status = 'completed'
+        assessment.completed_at = timezone.now()
+        assessment.save(update_fields=['status', 'completed_at'])
+        return Response({'detail': 'Assessment deadline has passed.'}, status=status.HTTP_409_CONFLICT)
+    problem_id = request.data.get('problem_id')
+    source_code = request.data.get('code')
+    if type(problem_id) is not int or not isinstance(source_code, str) or not source_code.strip():
+        return Response({'detail': 'problem_id and code are required.'}, status=status.HTTP_400_BAD_REQUEST)
+    entry = AssessmentProblem.objects.select_related('problem').filter(
+        assessment=assessment, problem_id=problem_id
+    ).first()
+    if not entry:
+        return Response({'detail': 'Problem is not part of this assessment.'}, status=status.HTTP_400_BAD_REQUEST)
+    try:
+        judged = execute_python_tests(
+            source_code,
+            entry.problem.execution_config or {},
+            [{'input_data': case.input_data, 'expected_output': case.expected_output,
+              'is_hidden': case.case_type == ProblemTestCase.CaseType.HIDDEN}
+             for case in entry.problem.test_cases.all()],
+        )
+    except ExecutionProviderConfigurationError as error:
+        return Response({'detail': str(error)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+    except ExecutionProviderRateLimitError as error:
+        headers = {'Retry-After': str(error.retry_after)} if error.retry_after else None
+        return Response({'detail': str(error)}, status=status.HTTP_429_TOO_MANY_REQUESTS, headers=headers)
+    except ExecutionProviderError as error:
+        return Response({'detail': str(error)}, status=status.HTTP_502_BAD_GATEWAY)
+
+    case_results = []
+    total_runtime = 0
+    memory_used = None
+    for number, (test_case, judged_result) in enumerate(
+        zip(entry.problem.test_cases.all(), judged), start=1
+    ):
+        hidden = test_case.case_type == ProblemTestCase.CaseType.HIDDEN
+        outcome = _run_judged_case(entry.problem, judged_result, test_case.expected_output, is_hidden=hidden)
+        total_runtime += outcome.get('runtime_ms') or 0
+        memory_used = max(memory_used or 0, outcome.get('memory_kb') or 0) or None
+        case_results.append({
+            'case': number,
+            'name': 'Hidden test case' if hidden else test_case.name or f'Sample {number}',
+            'is_hidden': hidden,
+            **outcome,
+        })
+        if hidden and outcome['status'] == 'accepted':
+            case_results[-1]['message'] = 'Hidden test case passed.'
+    failure_status = next((item['status'] for item in case_results if item['status'] != 'accepted'), None)
+    overall_status = failure_status or 'accepted'
+
+    with transaction.atomic():
+        CodeSubmission.objects.create(
+            user=request.user, problem=entry.problem, source_code=source_code,
+            mode=CodeSubmission.Mode.SUBMIT, status=overall_status,
+            runtime_ms=total_runtime, memory_kb=memory_used, results=case_results,
+        )
+        AssessmentSubmission.objects.create(
+            assessment=assessment, assessment_problem=entry, user=request.user,
+            problem=entry.problem, source_code=source_code, status=overall_status,
+            runtime_ms=total_runtime, memory_kb=memory_used, results=case_results,
+        )
+        entry.draft_code = source_code
+        entry.submission_count += 1
+        entry.status = 'accepted' if overall_status == 'accepted' else 'attempted'
+        entry.answered_at = timezone.now()
+        entry.save(update_fields=['draft_code', 'submission_count', 'status', 'answered_at'])
+    return Response({
+        'status': overall_status,
+        'all_passed': overall_status == 'accepted',
+        'runtime_ms': total_runtime,
+        'memory_kb': memory_used,
+        'results': case_results,
+        'entry': AssessmentProblemSerializer(entry).data,
+    })
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def delete_assessment(request, assessment_id):
+    assessment = Assessment.objects.filter(pk=assessment_id, user=request.user).first()
+    if not assessment:
+        return Response({'detail': 'Assessment not found.'}, status=status.HTTP_404_NOT_FOUND)
+    assessment.delete()
+    return Response({'deleted': True})
+
+
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def weekly_assessment(request):
@@ -1934,7 +2215,9 @@ def start_assessment(request, assessment_id):
     if assessment.status == 'scheduled':
         assessment.status = 'in_progress'
         assessment.started_at = timezone.now()
-        assessment.save(update_fields=['status', 'started_at'])
+        if assessment.time_limit_minutes:
+            assessment.deadline = assessment.started_at + timedelta(minutes=assessment.time_limit_minutes)
+        assessment.save(update_fields=['status', 'started_at', 'deadline'])
     elif assessment.status != 'in_progress':
         return Response({'detail': 'This assessment has already been completed.'}, status=status.HTTP_409_CONFLICT)
     assessment = Assessment.objects.prefetch_related(
@@ -1978,10 +2261,28 @@ def finish_assessment(request, assessment_id):
         assessment = Assessment.objects.get(pk=assessment_id, user=request.user)
     except Assessment.DoesNotExist:
         return Response({'detail': 'Assessment not found.'}, status=status.HTTP_404_NOT_FOUND)
-    try:
-        assessment = complete_assessment(assessment)
-    except ValueError as error:
-        return Response({'detail': str(error)}, status=status.HTTP_409_CONFLICT)
+    if assessment.selected_patterns:
+        if assessment.status == 'completed':
+            pass
+        elif assessment.status == 'in_progress':
+            now = timezone.now()
+            entries = list(assessment.problems.all())
+            for entry in entries:
+                if entry.status in ('not_visited', 'visited', 'unanswered'):
+                    entry.status = 'attempted' if entry.submission_count else 'not_visited'
+                    entry.save(update_fields=['status'])
+            accepted = sum(entry.status == 'accepted' for entry in entries)
+            assessment.score_percentage = round(accepted * 100 / assessment.total_problems) if assessment.total_problems else 0
+            assessment.status = 'completed'
+            assessment.completed_at = now
+            assessment.save(update_fields=['status', 'completed_at', 'score_percentage'])
+        else:
+            return Response({'detail': 'Assessment must be started before it can be completed.'}, status=status.HTTP_409_CONFLICT)
+    else:
+        try:
+            assessment = complete_assessment(assessment)
+        except ValueError as error:
+            return Response({'detail': str(error)}, status=status.HTTP_409_CONFLICT)
     assessment = Assessment.objects.prefetch_related(
         'problems__problem__pattern',
         'problems__problem__patterns',

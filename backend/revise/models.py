@@ -280,6 +280,10 @@ class Assessment(models.Model):
     score_percentage = models.PositiveSmallIntegerField(null=True, blank=True)
     total_problems = models.PositiveSmallIntegerField(default=0)
     trigger_problem_count = models.PositiveIntegerField(null=True, blank=True)
+    selected_patterns = models.JSONField(blank=True, default=list)
+    difficulty = models.CharField(max_length=10, default='Mixed')
+    configuration = models.JSONField(blank=True, default=dict)
+    deadline = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ['-created_at']
@@ -298,6 +302,10 @@ class Assessment(models.Model):
 
 class AssessmentProblem(models.Model):
     STATUS_CHOICES = [
+        ('not_visited', 'Not Visited'),
+        ('visited', 'Visited'),
+        ('attempted', 'Attempted'),
+        ('accepted', 'Accepted'),
         ('unanswered', 'Unanswered'),
         ('solved', 'Solved'),
         ('missed', 'Missed'),
@@ -307,6 +315,10 @@ class AssessmentProblem(models.Model):
     problem = models.ForeignKey(Problem, on_delete=models.CASCADE, related_name='assessment_entries')
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='unanswered')
     answered_at = models.DateTimeField(null=True, blank=True)
+    display_order = models.PositiveSmallIntegerField(default=0)
+    draft_code = models.TextField(blank=True, default='')
+    time_spent_seconds = models.PositiveIntegerField(default=0)
+    submission_count = models.PositiveIntegerField(default=0)
 
     class Meta:
         constraints = [
@@ -316,6 +328,22 @@ class AssessmentProblem(models.Model):
 
     def __str__(self):
         return f'{self.assessment} - {self.problem} ({self.status})'
+
+
+class AssessmentSubmission(models.Model):
+    assessment = models.ForeignKey(Assessment, on_delete=models.CASCADE, related_name='assessment_submissions')
+    assessment_problem = models.ForeignKey(AssessmentProblem, on_delete=models.CASCADE, related_name='submissions')
+    user = models.ForeignKey(get_user_model(), on_delete=models.CASCADE, related_name='assessment_submissions')
+    problem = models.ForeignKey(Problem, on_delete=models.CASCADE, related_name='assessment_submissions')
+    source_code = models.TextField()
+    status = models.CharField(max_length=24)
+    runtime_ms = models.PositiveIntegerField(null=True, blank=True)
+    memory_kb = models.PositiveIntegerField(null=True, blank=True)
+    results = models.JSONField(blank=True, default=list)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ['-created_at']
 
 
 class UserSettings(models.Model):

@@ -4,7 +4,7 @@ import toast, { Toaster } from 'react-hot-toast'
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useAuth } from './context/useAuth.js'
 import { SheetDetail, SheetExplorer } from './SheetPages.jsx'
-import { AssessmentCard, AssessmentHistory, AssessmentView } from './AssessmentPages.jsx'
+import { AssessmentCard, AssessmentCreator, AssessmentHistory, AssessmentView } from './AssessmentPages.jsx'
 import Layout from './components/Layout.jsx'
 import NotFound from './components/NotFound.jsx'
 import ProtectedRoute from './components/ProtectedRoute.jsx'
@@ -458,9 +458,11 @@ function SheetDetailRoute() {
 }
 
 function AssessmentsIndexPage() {
+  const navigate = useNavigate()
   return (
     <>
       <AssessmentsPage />
+      <div className="route-page"><AssessmentCreator onCreated={(assessment) => navigate(`/assessments/${assessment.id}`)} /></div>
       <div className="route-page"><AssessmentCard /></div>
     </>
   )
