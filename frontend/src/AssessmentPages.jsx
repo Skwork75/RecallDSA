@@ -8,20 +8,62 @@ import { formatTime } from './assessmentUtils.js'
 const difficultyStyles = { Easy: 'easy', Medium: 'medium', Hard: 'hard' }
 
 export function AssessmentResults({ assessment }) {
-  const missed = assessment.problems.filter((entry) => entry.status !== 'solved')
+  const missed = assessment.problems.filter((entry) => entry.status !== 'accepted' && entry.status !== 'solved')
+  const accepted = assessment.accepted_count ?? assessment.problems.filter((entry) => entry.status === 'accepted' || entry.status === 'solved').length
+  const incorrect = assessment.incorrect_count ?? assessment.problems.filter((entry) => entry.submission_count > 0 && entry.status !== 'accepted').length
+  const unattempted = assessment.unattempted_count ?? assessment.problems.filter((entry) => entry.submission_count === 0).length
 
   return (
     <section className="assessment-results">
       <p className="eyebrow">ASSESSMENT COMPLETE</p>
       <h2>{assessment.score_percentage}% <span>score</span></h2>
-      <p>{assessment.problems.filter((entry) => entry.status === 'solved').length} of {assessment.total_problems} problems solved.</p>
+      <p>{accepted} of {assessment.total_problems} problems accepted.</p>
+      <div className="assessment-summary-cards">
+        <article><span>Total questions</span><strong>{assessment.total_problems}</strong></article>
+        <article><span>Accepted</span><strong>{accepted}</strong></article>
+        <article><span>Incorrect</span><strong>{incorrect}</strong></article>
+        <article><span>Unattempted</span><strong>{unattempted}</strong></article>
+        <article><span>Accuracy</span><strong>{assessment.accuracy_percentage ?? 0}%</strong></article>
+        <article><span>Average time</span><strong>{assessment.average_time_per_question ?? 0}s</strong></article>
+      </div>
       <div className="assessment-breakdown">
         <h3>Pattern breakdown</h3>
         {assessment.pattern_breakdown.map((pattern) => (
           <div className="assessment-breakdown-row" key={pattern.name}>
             <span>{pattern.name}</span>
-            <strong>{pattern.solved}/{pattern.total}</strong>
+            <strong>{pattern.accepted}/{pattern.total}</strong>
           </div>
+        ))}
+      </div>
+      {assessment.difficulty_breakdown?.length > 0 && (
+        <div className="assessment-breakdown">
+          <h3>Difficulty breakdown</h3>
+          {assessment.difficulty_breakdown.map((difficulty) => (
+            <div className="assessment-breakdown-row" key={difficulty.difficulty}>
+              <span>{difficulty.difficulty}</span>
+              <strong>{difficulty.accepted}/{difficulty.total}</strong>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="assessment-question-review">
+        <h3>Question review</h3>
+        {assessment.problems.map((entry, index) => (
+          <article key={entry.id}>
+            <div><strong>{index + 1}. {entry.problem.title}</strong><span>{entry.problem.difficulty}</span></div>
+            <p>{entry.status.replace('_', ' ')} · {entry.time_spent_seconds}s · {entry.submission_count} submission{entry.submission_count === 1 ? '' : 's'}</p>
+            {entry.submissions?.length > 0 && (
+              <details>
+                <summary>Review submitted code</summary>
+                {entry.submissions.map((submission) => (
+                  <div className="assessment-code-review" key={submission.id}>
+                    <strong>{submission.status.replace('_', ' ')} · {submission.runtime_ms ?? 0} ms</strong>
+                    <pre>{submission.source_code}</pre>
+                  </div>
+                ))}
+              </details>
+            )}
+          </article>
         ))}
       </div>
       <div className="assessment-missed">
@@ -190,6 +232,8 @@ function PatternAssessmentWorkspace({ assessment, setAssessment, authenticatedRe
   const [busy, setBusy] = useState('')
   const [result, setResult] = useState(null)
   const [submissionError, setSubmissionError] = useState('')
+  const [activeTab, setActiveTab] = useState('cases')
+  const [customInput, setCustomInput] = useState('')
   const finishing = useRef(false)
 
   const entry = assessment?.problems?.[activeIndex]
@@ -237,12 +281,36 @@ function PatternAssessmentWorkspace({ assessment, setAssessment, authenticatedRe
   }, [assessment.status, assessment.deadline, finish])
 
   useEffect(() => {
-    if (!entry || assessment.status !== 'in_progress') return
+    if (!entry || assessment.status !== 'in_progress') return undefined
+    let elapsed = 0
+    let sent = 0
+    const problemId = entry.problem.id
     authenticatedRequest(`/api/assessments/${assessment.id}/visit/`, {
       method: 'POST',
-      body: JSON.stringify({ problem_id: entry.problem.id, seconds: 0 }),
+      body: JSON.stringify({ problem_id: problemId, seconds: 0 }),
     }).catch(() => {})
-  }, [activeIndex])
+    const timer = window.setInterval(() => {
+      elapsed += 1
+      if (elapsed - sent >= 10) {
+        const seconds = elapsed - sent
+        sent = elapsed
+        authenticatedRequest(`/api/assessments/${assessment.id}/visit/`, {
+          method: 'POST',
+          body: JSON.stringify({ problem_id: problemId, seconds }),
+        }).catch(() => {})
+      }
+    }, 1000)
+    return () => {
+      window.clearInterval(timer)
+      const remaining = elapsed - sent
+      if (remaining > 0) {
+        authenticatedRequest(`/api/assessments/${assessment.id}/visit/`, {
+          method: 'POST',
+          body: JSON.stringify({ problem_id: problemId, seconds: remaining }),
+        }).catch(() => {})
+      }
+    }
+  }, [activeIndex, assessment.status])
 
   const run = async (endpoint, mode) => {
     setBusy(mode)
@@ -254,10 +322,39 @@ function PatternAssessmentWorkspace({ assessment, setAssessment, authenticatedRe
         body: JSON.stringify({ code: entry.draft_code }),
       })
       setResult(response)
+      setActiveTab('results')
     } catch (error) {
       setSubmissionError(error.message)
     } finally {
       setBusy('')
+    }
+
+    const runCustom = async () => {
+      if (!entry) return
+      setBusy('custom')
+      setSubmissionError('')
+      setResult(null)
+      try {
+        let inputData = customInput
+        if (entry.problem.execution_config?.mode !== 'stdio') {
+          try {
+            inputData = JSON.parse(customInput)
+          } catch {
+            throw new Error('Custom function input must be valid JSON.')
+          }
+        }
+        const response = await authenticatedRequest(`/api/problems/${entry.problem.id}/custom-run/`, {
+          method: 'POST',
+          body: JSON.stringify({ code: entry.draft_code, input_data: inputData }),
+        })
+        setResult(response)
+        setActiveTab('results')
+      } catch (error) {
+        setSubmissionError(error.message)
+        setActiveTab('results')
+      } finally {
+        setBusy('')
+      }
     }
   }
 
@@ -317,8 +414,41 @@ function PatternAssessmentWorkspace({ assessment, setAssessment, authenticatedRe
             <button className="code-submit-button" disabled={Boolean(busy)} onClick={submit} type="button">{busy === 'submit' ? 'Submitting...' : 'Submit solution'}</button>
           </div></div>
           <div className="code-monaco-container"><Editor height="100%" language="python" onChange={(value) => saveCode(value ?? '')} theme="vs-dark" value={entry.draft_code || entry.problem.starter_code || ''} /></div>
-          {submissionError && <p className="code-execution-error" role="alert">{submissionError}</p>}
-          {result && <div className="code-results"><div className={`code-overall-result ${result.status || ''}`}><strong>{result.status || (result.all_passed ? 'Accepted' : 'Attempted')}</strong></div>{(result.results || []).map((item) => <article className={`code-case-result ${item.status}`} key={`${item.case}-${item.name}`}><strong>{item.name}</strong>{item.message && <p>{item.message}</p>}{item.error && <p>{item.error.type}: {item.error.message}</p>}</article>)}</div>}
+          <section className="code-bottom-panel">
+            <div className="code-tabs" role="tablist" aria-label="Assessment execution panels">
+              <button aria-selected={activeTab === 'cases'} onClick={() => setActiveTab('cases')} role="tab" type="button">Test cases</button>
+              <button aria-selected={activeTab === 'custom'} onClick={() => setActiveTab('custom')} role="tab" type="button">Custom input</button>
+              <button aria-selected={activeTab === 'results'} onClick={() => setActiveTab('results')} role="tab" type="button">Results</button>
+            </div>
+            <div className="code-tab-content">
+              {activeTab === 'cases' && <p>Visible sample cases are evaluated when you run samples. Submission evaluates all configured cases.</p>}
+              {activeTab === 'custom' && (
+                <div className="code-custom-input">
+                  <textarea aria-label="Custom input" onChange={(event) => setCustomInput(event.target.value)} placeholder={entry.problem.execution_config?.mode === 'stdio' ? 'Enter standard input' : 'Enter JSON arguments'} value={customInput} />
+                  <button className="code-run-button" disabled={Boolean(busy)} onClick={runCustom} type="button">{busy === 'custom' ? 'Running...' : 'Run custom input'}</button>
+                </div>
+              )}
+              {activeTab === 'results' && (
+                <div className="code-results">
+                  {submissionError && <p className="code-execution-error" role="alert">{submissionError}</p>}
+                  {!submissionError && !result && <p>Run samples or submit your solution to see results.</p>}
+                  {result && (
+                    <>
+                      <div className={`code-overall-result ${result.status || ''}`}><strong>{result.status || (result.all_passed ? 'Accepted' : 'Attempted')}</strong></div>
+                      {(result.results || []).map((item) => (
+                        <article className={`code-case-result ${item.status}`} key={`${item.case}-${item.name}`}>
+                          <strong>{item.name}</strong>
+                          {item.message && <p>{item.message}</p>}
+                          {item.error && <p>{item.error.type}: {item.error.message}</p>}
+                          {!item.is_hidden && item.your_output !== undefined && <pre>{typeof item.your_output === 'string' ? item.your_output : JSON.stringify(item.your_output, null, 2)}</pre>}
+                        </article>
+                      ))}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          </section>
         </section>
       </div>
       <div className="assessment-test-footer">

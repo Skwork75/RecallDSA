@@ -306,6 +306,7 @@ class AssessmentProblem(models.Model):
         ('visited', 'Visited'),
         ('attempted', 'Attempted'),
         ('accepted', 'Accepted'),
+        ('unattempted', 'Unattempted'),
         ('unanswered', 'Unanswered'),
         ('solved', 'Solved'),
         ('missed', 'Missed'),

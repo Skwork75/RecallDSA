@@ -2269,7 +2269,7 @@ def finish_assessment(request, assessment_id):
             entries = list(assessment.problems.all())
             for entry in entries:
                 if entry.status in ('not_visited', 'visited', 'unanswered'):
-                    entry.status = 'attempted' if entry.submission_count else 'not_visited'
+                    entry.status = 'attempted' if entry.submission_count else 'unattempted'
                     entry.save(update_fields=['status'])
             accepted = sum(entry.status == 'accepted' for entry in entries)
             assessment.score_percentage = round(accepted * 100 / assessment.total_problems) if assessment.total_problems else 0

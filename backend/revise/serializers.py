@@ -1,6 +1,7 @@
 from .models import (
     Assessment,
     AssessmentProblem,
+    AssessmentSubmission,
     CodeSubmission,
     Pattern,
     Problem,
@@ -161,7 +162,7 @@ class ProblemSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Problem
-        fields = ['id', 'slug', 'title', 'leetcode_id', 'link', 'difficulty', 'pattern', 'patterns', 'description', 'is_solved', 'created_at']
+        fields = ['id', 'slug', 'title', 'leetcode_id', 'link', 'difficulty', 'pattern', 'patterns', 'description', 'starter_code', 'execution_config', 'is_solved', 'created_at']
 
     def get_is_solved(self, problem):
         if hasattr(problem, 'is_solved'):
@@ -297,17 +298,31 @@ class DSASheetProblemSerializer(serializers.ModelSerializer):
         fields = ['id', 'sheet', 'problem', 'order', 'category', 'is_tracked_by_user']
 
 
+class AssessmentSubmissionSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AssessmentSubmission
+        fields = ['id', 'source_code', 'status', 'runtime_ms', 'memory_kb', 'results', 'created_at']
+
+
 class AssessmentProblemSerializer(serializers.ModelSerializer):
     problem = ProblemSerializer(read_only=True)
+    submissions = AssessmentSubmissionSerializer(many=True, read_only=True)
 
     class Meta:
         model = AssessmentProblem
-        fields = ['id', 'problem', 'status', 'answered_at', 'display_order', 'draft_code', 'time_spent_seconds', 'submission_count']
+        fields = ['id', 'problem', 'status', 'answered_at', 'display_order', 'draft_code', 'time_spent_seconds', 'submission_count', 'submissions']
 
 
 class AssessmentSerializer(serializers.ModelSerializer):
     problems = AssessmentProblemSerializer(many=True, read_only=True)
     pattern_breakdown = serializers.SerializerMethodField()
+    difficulty_breakdown = serializers.SerializerMethodField()
+    accuracy_percentage = serializers.SerializerMethodField()
+    accepted_count = serializers.SerializerMethodField()
+    incorrect_count = serializers.SerializerMethodField()
+    unattempted_count = serializers.SerializerMethodField()
+    time_taken_seconds = serializers.SerializerMethodField()
+    average_time_per_question = serializers.SerializerMethodField()
 
     class Meta:
         model = Assessment
@@ -327,14 +342,70 @@ class AssessmentSerializer(serializers.ModelSerializer):
             'deadline',
             'problems',
             'pattern_breakdown',
+            'difficulty_breakdown',
+            'accuracy_percentage',
+            'accepted_count',
+            'incorrect_count',
+            'unattempted_count',
+            'time_taken_seconds',
+            'average_time_per_question',
         ]
 
     def get_pattern_breakdown(self, assessment):
         breakdown = {}
         for entry in assessment.problems.all():
-            pattern = entry.problem.pattern
-            name = pattern.p_name if pattern else 'Uncategorized'
-            totals = breakdown.setdefault(name, {'name': name, 'solved': 0, 'total': 0})
-            totals['total'] += 1
-            totals['solved'] += int(entry.status == 'solved')
+            patterns = list(entry.problem.patterns.all())
+            if entry.problem.pattern and entry.problem.pattern not in patterns:
+                patterns.append(entry.problem.pattern)
+            if not patterns:
+                patterns = [None]
+            for pattern in patterns:
+                name = pattern.p_name if pattern else 'Uncategorized'
+                totals = breakdown.setdefault(name, {'name': name, 'accepted': 0, 'attempted': 0, 'total': 0})
+                totals['total'] += 1
+                totals['accepted'] += int(entry.status == 'accepted')
+                totals['attempted'] += int(entry.submission_count > 0)
         return list(breakdown.values())
+
+    def get_difficulty_breakdown(self, assessment):
+        breakdown = {}
+        for entry in assessment.problems.all():
+            difficulty = entry.problem.difficulty
+            totals = breakdown.setdefault(difficulty, {'difficulty': difficulty, 'accepted': 0, 'attempted': 0, 'total': 0})
+            totals['total'] += 1
+            totals['accepted'] += int(entry.status == 'accepted')
+            totals['attempted'] += int(entry.submission_count > 0)
+        return [breakdown[level] for level in ('Easy', 'Medium', 'Hard') if level in breakdown]
+
+    def get_accepted_count(self, assessment):
+        return sum(
+            entry.status in ('accepted', 'solved')
+            for entry in assessment.problems.all()
+        )
+
+    def get_incorrect_count(self, assessment):
+        return sum(
+            entry.submission_count > 0 and entry.status not in ('accepted', 'solved')
+            for entry in assessment.problems.all()
+        )
+
+    def get_unattempted_count(self, assessment):
+        return sum(
+            entry.submission_count == 0
+            for entry in assessment.problems.all()
+        )
+
+    def get_accuracy_percentage(self, assessment):
+        attempted = sum(entry.submission_count > 0 for entry in assessment.problems.all())
+        accepted = self.get_accepted_count(assessment)
+        return round(accepted * 100 / attempted) if attempted else 0
+
+    def get_time_taken_seconds(self, assessment):
+        if assessment.status == 'completed' and assessment.completed_at and assessment.started_at:
+            return max(0, int((assessment.completed_at - assessment.started_at).total_seconds()))
+        return sum(entry.time_spent_seconds for entry in assessment.problems.all())
+
+    def get_average_time_per_question(self, assessment):
+        total = self.get_time_taken_seconds(assessment)
+        count = assessment.total_problems or assessment.problems.count()
+        return round(total / count) if count else 0

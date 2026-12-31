@@ -1329,6 +1329,59 @@ class AssessmentTests(APITestCase):
 			for index in range(5)
 		]
 
+	def test_custom_assessment_preview_create_visit_and_completion_metrics(self):
+		for index, problem in enumerate(self.problems):
+			problem.starter_code = 'def solve():\n    return 1\n'
+			problem.execution_config = {'mode': 'function', 'function_name': 'solve'}
+			problem.save(update_fields=['starter_code', 'execution_config'])
+			ProblemTestCase.objects.create(
+				problem=problem,
+				input_data={},
+				expected_output=1,
+				case_type=ProblemTestCase.CaseType.SAMPLE,
+				order=1,
+				name=f'Sample {index}',
+			)
+
+		preview = self.client.post('/api/assessments/preview/', {
+			'pattern_ids': [self.pattern.id],
+			'difficulty': 'Easy',
+			'include_solved': False,
+			'avoid_attempted': True,
+		}, format='json')
+		self.assertEqual(preview.status_code, 200)
+		self.assertEqual(preview.json()['available'], 5)
+
+		created = self.client.post('/api/assessments/create/', {
+			'pattern_ids': [self.pattern.id],
+			'difficulty': 'Easy',
+			'question_count': 5,
+			'duration_minutes': 30,
+			'randomize': False,
+		}, format='json')
+		self.assertEqual(created.status_code, 201)
+		assessment_id = created.json()['id']
+
+		started = self.client.post(f'/api/assessments/{assessment_id}/start/', format='json')
+		self.assertEqual(started.status_code, 200)
+		self.assertIsNotNone(started.json()['deadline'])
+
+		visited = self.client.post(
+			f'/api/assessments/{assessment_id}/visit/',
+			{'problem_id': self.problems[0].id, 'seconds': 37},
+			format='json',
+		)
+		self.assertEqual(visited.status_code, 200)
+		self.assertEqual(visited.json()['time_spent_seconds'], 37)
+
+		result = self.client.post(f'/api/assessments/{assessment_id}/complete/', format='json')
+		self.assertEqual(result.status_code, 200)
+		data = result.json()
+		self.assertEqual(data['status'], 'completed')
+		self.assertEqual(data['unattempted_count'], 5)
+		self.assertEqual(data['accepted_count'], 0)
+		self.assertEqual(data['difficulty_breakdown'][0]['difficulty'], 'Easy')
+
 	def test_generation_prioritizes_very_overdue_before_weak_and_recent(self):
 		now = timezone.now()
 		for problem in self.problems:
