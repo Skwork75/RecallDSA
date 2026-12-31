@@ -30,7 +30,7 @@ def _normalize_row(row):
             (
                 normalized_url
                 for value in row.values()
-                if re.search(r'leetcode\.(?:com|cn)/problems/', str(value), re.I)
+                if re.search(r'leetcode\.(?:com|cn)/(?:problems|problemset)/', str(value), re.I)
                 for normalized_url in [_normalize_problem_url(value)]
                 if normalized_url
             ),
@@ -84,6 +84,12 @@ def _normalize_problem_url(value):
     if not value:
         return ''
     text = html.unescape(str(value)).strip()
+    if re.fullmatch(
+        r'https?://(?:www\.)?leetcode\.(?:com|cn)/problemset/\?search=\d+',
+        text,
+        re.I,
+    ):
+        return text
     match = re.search(
         r'(?:https?://)?(?:www\.)?leetcode\.(?:com|cn)/problems/([a-z0-9-]+)(?:/description)?/?',
         text,
@@ -126,7 +132,8 @@ def _column_role(header):
 
     id_words = {'id', 'number', 'no', 'identifier'}
     id_context = {'leetcode', 'lc', 'problem', 'question', 'q'}
-    if normalized == 'id' or (tokens & id_words and tokens & id_context):
+    has_leetcode_context = bool(tokens & {'leetcode', 'lc'}) or {'leet', 'code'} <= tokens
+    if normalized == 'id' or (tokens & id_words and (tokens & id_context or has_leetcode_context)):
         return 'leetcode_id'
     return None
 

@@ -1,7 +1,7 @@
 import difflib
 import json
 import re
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 from datetime import datetime, time, timedelta
 from uuid import uuid4
 from django.contrib.auth import authenticate
@@ -1490,6 +1490,28 @@ def _problem_slug_from_url(value):
     return match.group(1).lower() if match else None
 
 
+def _is_valid_import_problem_url(value, leetcode_id):
+    parsed = urlparse(value or '')
+    raw_id = str(leetcode_id or '').strip()
+    if parsed.scheme not in ('http', 'https') or parsed.hostname not in (
+        'leetcode.com',
+        'www.leetcode.com',
+        'leetcode.cn',
+        'www.leetcode.cn',
+    ):
+        return False
+    if _problem_slug_from_url(value):
+        return True
+    search_ids = parse_qs(parsed.query).get('search', [])
+    return (
+        parsed.path.rstrip('/') == '/problemset'
+        and raw_id.isdigit()
+        and len(search_ids) == 1
+        and search_ids[0].isdigit()
+        and int(search_ids[0]) == int(raw_id)
+    )
+
+
 def _build_problem_match_index():
     by_id = {}
     by_slug = {}
@@ -1507,8 +1529,6 @@ def _build_problem_match_index():
 
 
 def _match_imported_problem(row, catalog):
-    problem = None
-    match_type = None
     raw_id = str(row.get('leetcode_id') or '').strip()
     if raw_id:
         try:
@@ -1517,8 +1537,10 @@ def _match_imported_problem(row, catalog):
             leetcode_id = 0
         if leetcode_id > 0:
             problem = catalog['by_id'].get(leetcode_id)
-            if problem:
-                match_type = 'id'
+            return problem, ('id' if problem else None, [])
+
+    problem = None
+    match_type = None
     slug = _problem_slug_from_url(row.get('url') or row.get('link') or '')
     if problem is None and slug:
         problem = catalog['by_slug'].get(slug.casefold())
@@ -1560,7 +1582,7 @@ def _match_imported_problem(row, catalog):
 
 def _preview_import_rows(rows):
     catalog = _build_problem_match_index()
-    seen = set()
+    seen = {}
     output = []
     for index, row in enumerate(rows):
         title = str(row.get('title') or '').strip()
@@ -1572,8 +1594,6 @@ def _preview_import_rows(rows):
                 resolved_row['leetcode_id'] = str(problem.leetcode_id)
             if not resolved_row.get('url') and _problem_slug_from_url(problem.link):
                 resolved_row['url'] = problem.link
-            if not resolved_row.get('difficulty'):
-                resolved_row['difficulty'] = problem.difficulty
         raw_id = str(resolved_row.get('leetcode_id') or '').strip()
         url = str(resolved_row.get('url') or resolved_row.get('link') or '').strip()
         difficulty = str(resolved_row.get('difficulty') or '').strip().title()
@@ -1583,13 +1603,10 @@ def _preview_import_rows(rows):
         )
         original_id = str(row.get('leetcode_id') or '').strip()
         original_url = str(row.get('url') or row.get('link') or '').strip()
-        metadata_conflicts = bool(problem) and (
+        original_url_slug = _problem_slug_from_url(original_url)
+        metadata_conflicts = bool(problem) and match_type != 'id' and (
             (original_id.isdigit() and int(original_id) != problem.leetcode_id)
-            or (
-                original_url
-                and _problem_slug_from_url(original_url)
-                and _problem_slug_from_url(original_url) != problem.slug
-            )
+            or (original_url_slug and original_url_slug != problem.slug)
             or _normalized_sheet_title(title) != _normalized_sheet_title(problem.title)
         )
         validation_errors = []
@@ -1597,7 +1614,7 @@ def _preview_import_rows(rows):
             validation_errors.append('Problem title is missing.')
         if original_id and (not original_id.isdigit() or int(original_id) < 1):
             validation_errors.append('LeetCode ID must be a positive whole number.')
-        if original_url and not _problem_slug_from_url(original_url):
+        if original_url and not _is_valid_import_problem_url(original_url, original_id):
             validation_errors.append('Problem URL must be a LeetCode problem link.')
         original_difficulty = str(row.get('difficulty') or '').strip().title()
         if row.get('difficulty') and original_difficulty not in ('Easy', 'Medium', 'Hard'):
@@ -1606,26 +1623,26 @@ def _preview_import_rows(rows):
         missing_fields = []
         if not raw_id:
             missing_fields.append('LeetCode ID')
-        if not _problem_slug_from_url(url):
+        if not _is_valid_import_problem_url(url, raw_id):
             missing_fields.append('LeetCode URL')
-        if difficulty not in ('Easy', 'Medium', 'Hard'):
-            missing_fields.append('difficulty')
-        missing = not raw_id or not _problem_slug_from_url(url) or difficulty not in ('Easy', 'Medium', 'Hard')
+        missing = not raw_id or not _is_valid_import_problem_url(url, raw_id)
         if invalid:
             status_value = 'invalid'
-        elif duplicate_key in seen:
-            status_value = 'duplicate'
         elif metadata_conflicts:
             status_value = 'possible_match'
+        elif raw_id and duplicate_key in seen:
+            status_value = 'same_problem'
+        elif duplicate_key in seen:
+            status_value = 'duplicate'
         elif problem and not missing:
             status_value = 'already_exists'
-        elif suggestions:
+        elif suggestions and missing:
             status_value = 'possible_match'
         elif missing:
             status_value = 'missing_metadata'
         else:
             status_value = 'new'
-        seen.add(duplicate_key)
+        seen.setdefault(duplicate_key, row)
         output.append({
             **resolved_row,
             'row_number': index + 1,
@@ -1663,10 +1680,10 @@ def preview_dsasheet_import(request):
     rows = _preview_import_rows(parsed_rows)
     summary = {
         'total_extracted': len(rows),
-        'valid': sum(row['status'] in ('new', 'already_exists', 'possible_match') for row in rows),
+        'valid': sum(row['status'] in ('new', 'already_exists', 'same_problem', 'possible_match') for row in rows),
         'matched_existing': sum(row['status'] == 'already_exists' for row in rows),
         'new_problems': sum(row['status'] == 'new' for row in rows),
-        'duplicates': sum(row['status'] == 'duplicate' for row in rows),
+        'duplicates': sum(row['status'] in ('duplicate', 'same_problem') for row in rows),
         'invalid': sum(row['status'] in ('invalid', 'missing_metadata') for row in rows),
     }
     return Response({'title': title, 'description': description, 'rows': rows, 'summary': summary})
@@ -1692,30 +1709,26 @@ def confirm_dsasheet_import(request):
         return Response({'detail': 'Select at least one valid problem to import.'}, status=status.HTTP_400_BAD_REQUEST)
 
     prepared_rows = []
-    seen_import_ids = set()
-    seen_problem_ids = set()
+    prepared_by_leetcode_id = {}
+    seen_problem_ids = {}
     for row in selected_rows:
         name = str(row.get('title') or '').strip()
         raw_id = str(row.get('leetcode_id') or '').strip()
         url = str(row.get('url') or row.get('link') or '').strip()
         difficulty = str(row.get('difficulty') or '').strip().title()
-        if not name or len(name) > 255 or not raw_id.isdigit() or int(raw_id) < 1 or difficulty not in ('Easy', 'Medium', 'Hard'):
-            return Response({'detail': f'Row {row.get("row_number", "?")} needs a title, valid LeetCode ID, and difficulty.'}, status=status.HTTP_400_BAD_REQUEST)
-        if len(url) > 2000 or not _problem_slug_from_url(url):
-            return Response({'detail': f'Row {row.get("row_number", "?")} needs a valid LeetCode problem URL.'}, status=status.HTTP_400_BAD_REQUEST)
+        if (
+            not name
+            or len(name) > 255
+            or not raw_id.isdigit()
+            or int(raw_id) < 1
+            or (difficulty and difficulty not in ('Easy', 'Medium', 'Hard'))
+        ):
+            return Response({'detail': f'Row {row.get("row_number", "?")} needs a title and valid LeetCode ID; difficulty may be left blank.'}, status=status.HTTP_400_BAD_REQUEST)
         leetcode_id = int(raw_id)
-        if leetcode_id in seen_import_ids:
-            return Response({'detail': f'Row {row.get("row_number", "?")} duplicates a selected LeetCode ID.'}, status=status.HTTP_400_BAD_REQUEST)
-        seen_import_ids.add(leetcode_id)
-        candidates = {
-            problem.pk: problem
-            for problem in (
-                Problem.objects.filter(leetcode_id=leetcode_id).first(),
-                Problem.objects.filter(slug=_problem_slug_from_url(url)).first(),
-                Problem.objects.filter(title__iexact=name).first(),
-            )
-            if problem is not None
-        }
+        if len(url) > 2000 or not _is_valid_import_problem_url(url, leetcode_id):
+            return Response({'detail': f'Row {row.get("row_number", "?")} needs a valid LeetCode problem URL.'}, status=status.HTTP_400_BAD_REQUEST)
+        id_match = Problem.objects.filter(leetcode_id=leetcode_id).first()
+        candidates = {id_match.pk: id_match} if id_match else {}
         explicit_match_id = row.get('matched_problem_id')
         matched = None
         if explicit_match_id:
@@ -1732,19 +1745,12 @@ def confirm_dsasheet_import(request):
             matched = next(iter(candidates.values()))
 
         if matched:
-            metadata_conflicts = (
-                matched.leetcode_id != leetcode_id
-                or matched.slug != _problem_slug_from_url(url)
-                or _normalized_sheet_title(matched.title) != _normalized_sheet_title(name)
-            )
+            metadata_conflicts = matched.leetcode_id != leetcode_id
             if metadata_conflicts and (
                 not row.get('confirmed_match')
                 or str(explicit_match_id) != str(matched.id)
             ):
                 return Response({'detail': f'Row {row.get("row_number", "?")} has conflicting catalog metadata. Choose and confirm the exact existing problem, or edit the row.'}, status=status.HTTP_400_BAD_REQUEST)
-            if matched.id in seen_problem_ids:
-                return Response({'detail': f'Row {row.get("row_number", "?")} duplicates another selected catalog problem.'}, status=status.HTTP_400_BAD_REQUEST)
-            seen_problem_ids.add(matched.id)
         elif row.get('status') == 'possible_match':
             return Response({'detail': f'Confirm the suggested problem match for row {row.get("row_number", "?")}, or deselect it.'}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -1757,6 +1763,42 @@ def confirm_dsasheet_import(request):
         category = row.get('category', '')
         if not isinstance(category, str) or len(category) > 255:
             return Response({'detail': f'Row {row.get("row_number", "?")} has an invalid category.'}, status=status.HTTP_400_BAD_REQUEST)
+        prior = prepared_by_leetcode_id.get(leetcode_id)
+        row_slug = _problem_slug_from_url(url)
+        if prior:
+            prior_slug = _problem_slug_from_url(prior['url'])
+            if (
+                (prior_slug and row_slug and prior_slug != row_slug)
+                or (
+                    prior['difficulty']
+                    and difficulty
+                    and prior['difficulty'] != difficulty
+                )
+                or (
+                    prior['existing_problem']
+                    and matched
+                    and prior['existing_problem'].id != matched.id
+                )
+            ):
+                return Response({'detail': f'Row {row.get("row_number", "?")} conflicts with another row for LeetCode #{leetcode_id}.'}, status=status.HTTP_400_BAD_REQUEST)
+            for pattern in patterns:
+                if pattern not in prior['patterns']:
+                    prior['patterns'].append(pattern)
+            row_categories = [category] if category else patterns
+            for row_category in row_categories:
+                if row_category not in prior['categories']:
+                    prior['categories'].append(row_category)
+            prior['category'] = ', '.join(prior['categories'])
+            if len(prior['category']) > 255:
+                return Response({'detail': f'Rows for LeetCode #{leetcode_id} have too many category labels.'}, status=status.HTTP_400_BAD_REQUEST)
+            if not prior['difficulty']:
+                prior['difficulty'] = difficulty
+            continue
+        if matched and matched.id in seen_problem_ids:
+            return Response({'detail': f'Row {row.get("row_number", "?")} duplicates another selected catalog problem.'}, status=status.HTTP_400_BAD_REQUEST)
+        if matched:
+            seen_problem_ids[matched.id] = leetcode_id
+        categories = [category] if category else list(dict.fromkeys(patterns))
         prepared_rows.append({
             'row': row,
             'title': name,
@@ -1765,7 +1807,10 @@ def confirm_dsasheet_import(request):
             'difficulty': difficulty,
             'existing_problem': matched,
             'patterns': patterns,
+            'categories': categories,
+            'category': ', '.join(categories),
         })
+        prepared_by_leetcode_id[leetcode_id] = prepared_rows[-1]
 
     with transaction.atomic():
         sheet = DSASheet.objects.create(
@@ -1792,6 +1837,14 @@ def confirm_dsasheet_import(request):
                 imported_count += 1
             else:
                 matched_count += 1
+            pattern_records = []
+            for pattern_name in prepared['patterns']:
+                pattern = Pattern.objects.filter(p_name__iexact=pattern_name).first()
+                if pattern is None:
+                    pattern = Pattern.objects.create(p_name=pattern_name)
+                pattern_records.append(pattern)
+            if pattern_records:
+                problem.patterns.add(*pattern_records)
             if problem.id in added_problem_ids:
                 continue
             added_problem_ids.add(problem.id)
@@ -1799,7 +1852,7 @@ def confirm_dsasheet_import(request):
                 sheet=sheet,
                 problem=problem,
                 order=len(added_problem_ids),
-                category=str(row.get('category') or ', '.join(prepared['patterns'])),
+                category=prepared['category'],
             )
 
         sheet.total_problems = len(added_problem_ids)
@@ -1810,6 +1863,8 @@ def confirm_dsasheet_import(request):
         'summary': {
             'total_extracted': len(rows),
             'imported_rows': len(added_problem_ids),
+            'source_rows_imported': len(selected_rows),
+            'merged_pattern_rows': len(selected_rows) - len(prepared_rows),
             'matched_existing': matched_count,
             'new_problems_created': imported_count,
             'duplicates_skipped': sum(row.get('status') == 'duplicate' for row in rows),

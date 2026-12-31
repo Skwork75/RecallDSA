@@ -14,13 +14,28 @@ function SheetProgress({ tracked, total }) {
   )
 }
 
+function isValidImportedProblemUrl(value, leetcodeId) {
+  try {
+    const parsedUrl = new URL(value || '')
+    const leetcodeHost = ['leetcode.com', 'www.leetcode.com', 'leetcode.cn', 'www.leetcode.cn'].includes(parsedUrl.hostname)
+    const problemPath = /^\/problems\/[a-z0-9-]+(?:\/description)?\/?$/i.test(parsedUrl.pathname)
+    const searchId = parsedUrl.searchParams.getAll('search')
+    const searchPath = parsedUrl.pathname.replace(/\/+$/, '') === '/problemset'
+      && searchId.length === 1
+      && /^\d+$/.test(searchId[0])
+      && Number(searchId[0]) === Number(leetcodeId)
+    return ['http:', 'https:'].includes(parsedUrl.protocol) && leetcodeHost && (problemPath || searchPath)
+  } catch {
+    return false
+  }
+}
+
 function getImportRowIssues(row) {
   const issues = []
   if (!row.title?.trim() || row.title.length > 255) issues.push('Enter a problem title under 256 characters.')
   if (!/^\d+$/.test(String(row.leetcode_id || '')) || Number(row.leetcode_id) < 1) issues.push('Enter a positive whole-number LeetCode ID.')
-  const validUrl = /^https?:\/\/(?:www\.)?leetcode\.com\/problems\/[a-z0-9-]+\/?(?:[?#].*)?$/i.test(row.url || '')
-  if (!validUrl) issues.push('Enter a valid LeetCode problem URL.')
-  if (!['Easy', 'Medium', 'Hard'].includes(row.difficulty)) issues.push('Choose Easy, Medium, or Hard difficulty.')
+  if (!isValidImportedProblemUrl(row.url, row.leetcode_id)) issues.push('Enter a LeetCode problem URL that matches this ID.')
+  if (row.difficulty && !['Easy', 'Medium', 'Hard'].includes(row.difficulty)) issues.push('Choose Easy, Medium, or Hard difficulty.')
   if (row.status === 'duplicate') issues.push('This problem duplicates another selected row.')
   if (row.status === 'possible_match' && !(row.matched_problem_id && row.confirmed_match)) {
     issues.push('Choose and confirm the suggested catalog match.')
@@ -137,7 +152,8 @@ export function SheetExplorer() {
           rows: importRows,
         }),
       })
-      toast.success(`Imported ${result.summary.imported_rows} problems into your sheet.`)
+      const sourceRows = result.summary.source_rows_imported || result.summary.imported_rows
+      toast.success(`Imported ${result.summary.imported_rows} unique problems from ${sourceRows} rows.`)
       window.location.href = `/sheets/${result.sheet.slug}`
     } catch (requestError) {
       setImportError(requestError.message)

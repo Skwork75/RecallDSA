@@ -1845,7 +1845,10 @@ class UserSheetImportTests(APITestCase):
 		self.assertEqual(sheet.source_type, DSASheet.SourceType.USER_UPLOADED)
 		self.assertEqual(sheet.visibility, DSASheet.Visibility.PRIVATE)
 		self.assertEqual(sheet.problems.get().category, 'Two Pointers')
-		self.assertFalse(sheet.problems.get().problem.patterns.exists())
+		self.assertEqual(
+			list(sheet.problems.get().problem.patterns.values_list('p_name', flat=True)),
+			['Two Pointers'],
+		)
 
 	def test_csv_preview_accepts_630_rows(self):
 		rows = ['title,leetcode_id,url,difficulty']
@@ -1881,6 +1884,108 @@ class UserSheetImportTests(APITestCase):
 		self.assertEqual(row['leetcode_id'], '1')
 		self.assertEqual(row['url'], 'https://leetcode.com/problems/two-sum/')
 		self.assertEqual(row['difficulty'], 'Medium')
+
+	def test_source_csv_fields_import_new_problems_without_inventing_difficulty(self):
+		upload = SimpleUploadedFile(
+			'source-format.csv',
+			b'Pattern,Problem Name,LeetCode ID,LeetCode Link\n'
+			b'DYNAMIC PROGRAMMING,4Sum II,454,https://leetcode.com/problemset/?search=454\n',
+			content_type='text/csv',
+		)
+
+		preview = self.client.post('/api/sheets/import/preview/', {'file': upload}, format='multipart')
+
+		self.assertEqual(preview.status_code, 200)
+		row = preview.json()['rows'][0]
+		self.assertEqual(row['title'], '4Sum II')
+		self.assertEqual(row['leetcode_id'], '454')
+		self.assertEqual(row['url'], 'https://leetcode.com/problemset/?search=454')
+		self.assertEqual(row['patterns'], ['DYNAMIC PROGRAMMING'])
+		self.assertEqual(row['difficulty'], '')
+		self.assertEqual(row['status'], 'new')
+		self.assertTrue(row['selected'])
+
+		created = self.client.post('/api/sheets/import/confirm/', {
+			'title': 'Imported source format',
+			'rows': [row],
+		}, format='json')
+
+		self.assertEqual(created.status_code, 201)
+		problem = Problem.objects.get(leetcode_id=454)
+		self.assertEqual(problem.link, 'https://leetcode.com/problemset/?search=454')
+		self.assertEqual(problem.difficulty, '')
+		self.assertEqual(list(problem.patterns.values_list('p_name', flat=True)), ['Dynamic Programming'])
+		self.assertEqual(created.json()['summary']['source_rows_imported'], 1)
+
+	def test_repeated_source_ids_merge_patterns_without_changing_user_history(self):
+		existing_pattern = Pattern.objects.create(p_name='Existing Association')
+		problem = Problem.objects.create(
+			title='Two Sum',
+			leetcode_id=1,
+			link='https://leetcode.com/problems/two-sum/',
+			difficulty='Easy',
+		)
+		problem.patterns.add(existing_pattern)
+		now = timezone.now()
+		progress = UserProblemProgress.objects.create(
+			user=self.user,
+			problem=problem,
+			easiness_factor=2.2,
+			interval=14,
+			repetition_number=5,
+			confidence_rating=4,
+			last_reviewed_at=now,
+			next_review_date=now + timedelta(days=14),
+		)
+		review = ReviewEvent.objects.create(user=self.user, problem=problem, confidence=4, reviewed_at=now)
+		original_progress = (
+			progress.easiness_factor,
+			progress.interval,
+			progress.repetition_number,
+			progress.confidence_rating,
+			progress.last_reviewed_at,
+			progress.next_review_date,
+		)
+		upload = SimpleUploadedFile(
+			'repeated-patterns.csv',
+			b'Pattern,Problem Name,LeetCode ID,LeetCode Link\n'
+			b'ARRAYS & HASHING,Two Sum,1,https://leetcode.com/problemset/?search=1\n'
+			b'TWO POINTERS,Two Sum variant,1,https://leetcode.com/problemset/?search=1\n',
+			content_type='text/csv',
+		)
+
+		preview = self.client.post('/api/sheets/import/preview/', {'file': upload}, format='multipart')
+
+		self.assertEqual(preview.status_code, 200)
+		rows = preview.json()['rows']
+		self.assertEqual(len(rows), 2)
+		self.assertTrue(all(row['selected'] for row in rows))
+		self.assertEqual(rows[1]['status'], 'same_problem')
+
+		created = self.client.post('/api/sheets/import/confirm/', {
+			'title': 'Repeated source rows',
+			'rows': rows,
+		}, format='json')
+
+		self.assertEqual(created.status_code, 201)
+		self.assertEqual(created.json()['summary']['source_rows_imported'], 2)
+		self.assertEqual(created.json()['summary']['imported_rows'], 1)
+		self.assertEqual(created.json()['summary']['merged_pattern_rows'], 1)
+		self.assertEqual(DSASheetProblem.objects.get(sheet__slug=created.json()['sheet']['slug']).problem, problem)
+		self.assertEqual(
+			set(problem.patterns.values_list('p_name', flat=True)),
+			{'Existing Association', 'ARRAYS & HASHING', 'Two Pointers'},
+		)
+		progress.refresh_from_db()
+		self.assertEqual((
+			progress.easiness_factor,
+			progress.interval,
+			progress.repetition_number,
+			progress.confidence_rating,
+			progress.last_reviewed_at,
+			progress.next_review_date,
+		), original_progress)
+		self.assertTrue(ReviewEvent.objects.filter(pk=review.pk).exists())
 
 	def test_csv_preview_completes_metadata_from_an_exact_catalog_title(self):
 		existing = Problem.objects.create(
@@ -1942,7 +2047,7 @@ class UserSheetImportTests(APITestCase):
 		self.assertFalse(DSASheet.objects.filter(title='Invalid batch').exists())
 		self.assertFalse(Problem.objects.filter(leetcode_id__in=[123457, 123458]).exists())
 
-	def test_conflicting_catalog_metadata_requires_explicit_match_confirmation(self):
+	def test_matching_leetcode_id_reuses_problem_without_overwriting_catalog_metadata(self):
 		existing = Problem.objects.create(
 			title='Catalog Problem',
 			leetcode_id=123459,
@@ -1958,27 +2063,39 @@ class UserSheetImportTests(APITestCase):
 			'patterns': [],
 		}
 		response = self.client.post('/api/sheets/import/confirm/', {
-			'title': 'Conflict list',
+			'title': 'Matched by ID',
 			'rows': [row],
 		}, format='json')
 
-		self.assertEqual(response.status_code, 400)
-		self.assertFalse(DSASheet.objects.filter(title='Conflict list').exists())
-
-		row['matched_problem_id'] = existing.id
-		row['confirmed_match'] = True
-		confirmed = self.client.post('/api/sheets/import/confirm/', {
-			'title': 'Confirmed list',
-			'rows': [row],
-		}, format='json')
-		self.assertEqual(confirmed.status_code, 201)
+		self.assertEqual(response.status_code, 201)
 		self.assertEqual(
-			DSASheet.objects.get(slug=confirmed.json()['sheet']['slug']).problems.get().problem,
+			DSASheet.objects.get(slug=response.json()['sheet']['slug']).problems.get().problem,
 			existing,
 		)
+		existing.refresh_from_db()
+		self.assertEqual(existing.title, 'Catalog Problem')
 
 
 class SheetImportParserTests(SimpleTestCase):
+	def test_csv_maps_source_headers_and_preserves_search_urls(self):
+		upload = SimpleUploadedFile(
+			'source-format.csv',
+			b'Pattern,Problem Name,LeetCode ID,LeetCode Link\n'
+			b'ARRAYS & HASHING,Two Sum,1,https://leetcode.com/problemset/?search=1\n',
+			content_type='text/csv',
+		)
+
+		_, _, rows = parse_sheet_upload(upload)
+
+		self.assertEqual(rows, [{
+			'title': 'Two Sum',
+			'leetcode_id': '1',
+			'url': 'https://leetcode.com/problemset/?search=1',
+			'difficulty': '',
+			'patterns': ['ARRAYS & HASHING'],
+			'category': '',
+		}])
+
 	def test_csv_does_not_infer_problem_urls_from_titles_or_difficulty(self):
 		upload = SimpleUploadedFile(
 			'title-and-level.csv',

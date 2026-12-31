@@ -54,7 +54,7 @@ class Problem(models.Model):
     slug = models.SlugField(max_length=255, unique=True, blank=True)
     leetcode_id = models.PositiveIntegerField(unique=True)
     link = models.URLField()
-    difficulty = models.CharField(max_length=10, choices=DIFFICULTY_CHOICES)
+    difficulty = models.CharField(max_length=10, choices=DIFFICULTY_CHOICES, blank=True, default='')
     pattern = models.ForeignKey(Pattern, on_delete=models.PROTECT, related_name='problems', null=True, blank=True)
     patterns = models.ManyToManyField(Pattern, related_name='problem_memberships', blank=True)
     description = models.TextField(blank=True, default='')
