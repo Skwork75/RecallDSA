@@ -139,6 +139,7 @@
 .sheet-import-row > label, .sheet-import-match > label:last-child, .sheet-add-results label, .assessment-source-problems label { align-items: center; color: var(--muted); display: flex; font-size: 11px; gap: 8px; }
 .sheet-import-fields { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
 .sheet-import-match { align-items: center; display: flex; flex-wrap: wrap; gap: 14px; }
+.sheet-import-selection-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .sheet-add-results, .assessment-source-problems { display: grid; gap: 8px; max-height: 280px; overflow: auto; }
 .sheet-owner-row-actions button { background: transparent; border: 1px solid var(--line); color: var(--muted); padding: 5px 8px; }
 .sheet-owner-row-actions button:disabled { opacity: .4; }

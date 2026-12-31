@@ -14,6 +14,16 @@ function SheetProgress({ tracked, total }) {
   )
 }
 
+function isImportRowReady(row) {
+  const validUrl = /^https?:\/\/(?:www\.)?leetcode\.com\/problems\/[a-z0-9-]+\/?(?:[?#].*)?$/i.test(row.url || '')
+  const validId = /^\d+$/.test(String(row.leetcode_id || '')) && Number(row.leetcode_id) > 0
+  const validDifficulty = ['Easy', 'Medium', 'Hard'].includes(row.difficulty)
+  const confirmedPossibleMatch = row.status !== 'possible_match'
+    || (row.matched_problem_id && row.confirmed_match)
+  return Boolean(row.title?.trim() && row.title.length <= 255 && validId && validUrl && validDifficulty
+    && row.status !== 'duplicate' && confirmedPossibleMatch)
+}
+
 export function SheetExplorer() {
   const { authenticatedRequest } = useAuth()
   const [sheets, setSheets] = useState([])
@@ -91,7 +101,20 @@ export function SheetExplorer() {
   }
 
   const updateImportRow = (index, updates) => {
-    setImportRows((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, ...updates } : row))
+    setImportRows((current) => current.map((row, rowIndex) => {
+      if (rowIndex !== index) return row
+      const updated = { ...row, ...updates }
+      if (updated.selected && !isImportRowReady(updated)) updated.selected = false
+      return updated
+    }))
+  }
+
+  const selectReadyImportRows = () => {
+    setImportRows((current) => current.map((row) => ({ ...row, selected: isImportRowReady(row) })))
+  }
+
+  const deselectImportRows = () => {
+    setImportRows((current) => current.map((row) => ({ ...row, selected: false })))
   }
 
   const confirmImport = async () => {
@@ -147,10 +170,14 @@ export function SheetExplorer() {
               <label>Visibility<select onChange={(event) => setImportVisibility(event.target.value)} value={importVisibility}><option value="private">Private</option><option value="public">Public</option></select></label>
             </div>
             <p>{importRows.filter((row) => row.selected).length} selected · {importRows.length} extracted. Check possible matches before importing.</p>
+            <div className="sheet-import-selection-actions">
+              <button className="secondary-button" onClick={selectReadyImportRows} type="button">Select all ready rows</button>
+              <button className="secondary-button" onClick={deselectImportRows} type="button">Deselect all</button>
+            </div>
             <div className="sheet-import-rows">
               {importRows.map((row, index) => (
                 <article className="sheet-import-row" key={`${row.row_number}-${index}`}>
-                  <label><input checked={row.selected} onChange={(event) => updateImportRow(index, { selected: event.target.checked })} type="checkbox" /> Row {row.row_number} · {row.status.replaceAll('_', ' ')}</label>
+                  <label><input checked={row.selected} disabled={!isImportRowReady(row)} onChange={(event) => updateImportRow(index, { selected: event.target.checked })} type="checkbox" /> Row {row.row_number} · {row.status.replaceAll('_', ' ')}</label>
                   <div className="sheet-import-fields">
                     <label>Title<input onChange={(event) => updateImportRow(index, { title: event.target.value })} value={row.title} /></label>
                     <label>LeetCode ID<input inputMode="numeric" onChange={(event) => updateImportRow(index, { leetcode_id: event.target.value })} value={row.leetcode_id} /></label>
@@ -160,7 +187,19 @@ export function SheetExplorer() {
                   </div>
                   {(row.existing_problem || row.suggestions?.length > 0) && (
                     <div className="sheet-import-match">
-                      <label>Match<select onChange={(event) => updateImportRow(index, { matched_problem_id: event.target.value ? Number(event.target.value) : null, confirmed_match: false })} value={row.matched_problem_id || ''}>
+                      <label>Match<select onChange={(event) => {
+                        const selectedMatchId = event.target.value ? Number(event.target.value) : null
+                        const candidate = [row.existing_problem, ...(row.suggestions || [])].find((item) => item?.id === selectedMatchId)
+                        const existingId = String(row.leetcode_id || '').trim()
+                        const existingUrlIsValid = /^https?:\/\/(?:www\.)?leetcode\.com\/problems\/[a-z0-9-]+\/?(?:[?#].*)?$/i.test(row.url || '')
+                        updateImportRow(index, {
+                          matched_problem_id: selectedMatchId,
+                          confirmed_match: false,
+                          leetcode_id: candidate?.leetcode_id || (/^\d+$/.test(existingId) && Number(existingId) > 0 ? existingId : ''),
+                          url: candidate?.url || (existingUrlIsValid ? row.url : ''),
+                          difficulty: candidate?.difficulty || (['Easy', 'Medium', 'Hard'].includes(row.difficulty) ? row.difficulty : ''),
+                        })
+                      }} value={row.matched_problem_id || ''}>
                         <option value="">Choose existing problem</option>
                         {row.existing_problem && <option value={row.existing_problem.id}>{row.existing_problem.title} (#{row.existing_problem.leetcode_id})</option>}
                         {(row.suggestions || []).map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.title} (#{candidate.leetcode_id})</option>)}

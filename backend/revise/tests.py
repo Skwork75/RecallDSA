@@ -1864,6 +1864,37 @@ class UserSheetImportTests(APITestCase):
 		self.assertEqual(response.status_code, 200)
 		self.assertEqual(len(response.json()['rows']), 630)
 
+	def test_csv_preview_completes_metadata_from_an_exact_catalog_title(self):
+		existing = Problem.objects.create(
+			title='Catalog Match from Title',
+			leetcode_id=123460,
+			link='https://leetcode.com/problems/catalog-match-from-title/',
+			difficulty='Medium',
+		)
+		upload = SimpleUploadedFile(
+			'problems.csv',
+			b'Question Name,Level\nCatalog Match from Title,Medium\n',
+			content_type='text/csv',
+		)
+
+		preview = self.client.post('/api/sheets/import/preview/', {'file': upload}, format='multipart')
+
+		self.assertEqual(preview.status_code, 200)
+		row = preview.json()['rows'][0]
+		self.assertTrue(row['selected'])
+		self.assertEqual(row['leetcode_id'], str(existing.leetcode_id))
+		self.assertEqual(row['url'], existing.link)
+
+		created = self.client.post('/api/sheets/import/confirm/', {
+			'title': 'Imported by title match',
+			'rows': [row],
+		}, format='json')
+		self.assertEqual(created.status_code, 201)
+		self.assertEqual(
+			DSASheet.objects.get(slug=created.json()['sheet']['slug']).problems.get().problem,
+			existing,
+		)
+
 	def test_invalid_selected_import_row_does_not_create_partial_data(self):
 		rows = [
 			{
@@ -1930,6 +1961,30 @@ class UserSheetImportTests(APITestCase):
 
 
 class SheetImportParserTests(SimpleTestCase):
+	def test_csv_headers_with_different_names_map_to_problem_fields(self):
+		upload = SimpleUploadedFile(
+			'alternate-headers.csv',
+			b'problemName;LCProblem#;problemUrl;difficultyLevel;topicTags;section\nTwo Sum;1;https://leetcode.com/problems/two-sum/;Easy;Arrays|Hashing;Interview Prep\n',
+			content_type='text/csv',
+		)
+
+		_, _, rows = parse_sheet_upload(upload)
+
+		self.assertEqual(rows[0]['title'], 'Two Sum')
+		self.assertEqual(rows[0]['leetcode_id'], '1')
+		self.assertEqual(rows[0]['url'], 'https://leetcode.com/problems/two-sum/')
+		self.assertEqual(rows[0]['difficulty'], 'Easy')
+		self.assertEqual(rows[0]['patterns'], ['Arrays', 'Hashing'])
+		self.assertEqual(rows[0]['category'], 'Interview Prep')
+
+	def test_pdf_style_numbered_problem_names_drop_the_list_index(self):
+		from revise.sheet_imports import _rows_from_text
+
+		rows = _rows_from_text('11 | K Pairs with Smallest Sums\n')
+
+		self.assertEqual(rows[0]['title'], 'K Pairs with Smallest Sums')
+		self.assertEqual(rows[0]['leetcode_id'], '')
+
 	def test_json_sheet_metadata_and_problem_rows_are_parsed(self):
 		upload = SimpleUploadedFile(
 			'practice.json',

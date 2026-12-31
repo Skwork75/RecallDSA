@@ -1471,7 +1471,8 @@ def reorder_dsasheet_problems(request, slug):
 
 
 def _normalized_sheet_title(value):
-    return re.sub(r'[^a-z0-9]+', ' ', (value or '').casefold()).strip()
+    value = re.sub(r'^\s*\d{1,5}\s*\|\s*', '', value or '')
+    return re.sub(r'[^a-z0-9]+', ' ', value.casefold()).strip()
 
 
 def _problem_slug_from_url(value):
@@ -1484,7 +1485,23 @@ def _problem_slug_from_url(value):
     return match.group(1).lower() if match else None
 
 
-def _match_imported_problem(row):
+def _build_problem_match_index():
+    by_id = {}
+    by_slug = {}
+    by_title = {}
+    by_word = {}
+    for problem in Problem.objects.only('id', 'title', 'leetcode_id', 'slug', 'difficulty', 'link').iterator():
+        by_id[problem.leetcode_id] = problem
+        by_slug[problem.slug.casefold()] = problem
+        normalized_title = _normalized_sheet_title(problem.title)
+        if normalized_title:
+            by_title.setdefault(normalized_title, []).append(problem)
+            for word in set(normalized_title.split()):
+                by_word.setdefault(word, []).append(problem)
+    return {'by_id': by_id, 'by_slug': by_slug, 'by_title': by_title, 'by_word': by_word}
+
+
+def _match_imported_problem(row, catalog):
     problem = None
     match_type = None
     raw_id = str(row.get('leetcode_id') or '').strip()
@@ -1492,33 +1509,41 @@ def _match_imported_problem(row):
         try:
             leetcode_id = int(raw_id)
         except (TypeError, ValueError):
-            return None, None
+            leetcode_id = 0
         if leetcode_id > 0:
-            problem = Problem.objects.filter(leetcode_id=leetcode_id).first()
+            problem = catalog['by_id'].get(leetcode_id)
             if problem:
                 match_type = 'id'
     slug = _problem_slug_from_url(row.get('url') or row.get('link') or '')
     if problem is None and slug:
-        problem = Problem.objects.filter(slug=slug).first()
+        problem = catalog['by_slug'].get(slug.casefold())
         if problem:
             match_type = 'url'
     normalized_title = _normalized_sheet_title(row.get('title'))
     if problem is None and normalized_title:
-        exact = [
-            item for item in Problem.objects.only('id', 'title', 'leetcode_id', 'slug', 'difficulty', 'link')
-            if _normalized_sheet_title(item.title) == normalized_title
-        ]
+        exact = catalog['by_title'].get(normalized_title, [])
         if len(exact) == 1:
             problem = exact[0]
             match_type = 'title'
     suggestions = []
     if problem is None and normalized_title:
+        candidates_by_id = {
+            item.id: item
+            for word in set(normalized_title.split())
+            for item in catalog['by_word'].get(word, [])
+        }
         candidates = [
-            item for item in Problem.objects.only('id', 'title', 'leetcode_id', 'slug', 'difficulty', 'link')
+            item for item in candidates_by_id.values()
             if difflib.SequenceMatcher(None, normalized_title, _normalized_sheet_title(item.title)).ratio() >= 0.82
         ]
         suggestions = [
-            {'id': item.id, 'title': item.title, 'leetcode_id': item.leetcode_id}
+            {
+                'id': item.id,
+                'title': item.title,
+                'leetcode_id': item.leetcode_id,
+                'url': item.link,
+                'difficulty': item.difficulty,
+            }
             for item in sorted(
                 candidates,
                 key=lambda item: difflib.SequenceMatcher(None, normalized_title, _normalized_sheet_title(item.title)).ratio(),
@@ -1529,31 +1554,53 @@ def _match_imported_problem(row):
 
 
 def _preview_import_rows(rows):
+    catalog = _build_problem_match_index()
     seen = set()
     output = []
     for index, row in enumerate(rows):
         title = str(row.get('title') or '').strip()
-        problem, match_data = _match_imported_problem(row)
+        problem, match_data = _match_imported_problem(row, catalog)
         match_type, suggestions = match_data
-        raw_id = str(row.get('leetcode_id') or '').strip()
-        url = str(row.get('url') or row.get('link') or '').strip()
-        difficulty = str(row.get('difficulty') or '').strip().title()
+        resolved_row = dict(row)
+        if problem:
+            if not resolved_row.get('leetcode_id'):
+                resolved_row['leetcode_id'] = str(problem.leetcode_id)
+            if not resolved_row.get('url') and _problem_slug_from_url(problem.link):
+                resolved_row['url'] = problem.link
+            if not resolved_row.get('difficulty'):
+                resolved_row['difficulty'] = problem.difficulty
+        raw_id = str(resolved_row.get('leetcode_id') or '').strip()
+        url = str(resolved_row.get('url') or resolved_row.get('link') or '').strip()
+        difficulty = str(resolved_row.get('difficulty') or '').strip().title()
         duplicate_key = f'id:{raw_id}' if raw_id else (
             f'url:{_problem_slug_from_url(url)}' if _problem_slug_from_url(url)
             else f'title:{_normalized_sheet_title(title)}'
         )
+        original_id = str(row.get('leetcode_id') or '').strip()
+        original_url = str(row.get('url') or row.get('link') or '').strip()
+        metadata_conflicts = bool(problem) and (
+            (original_id.isdigit() and int(original_id) != problem.leetcode_id)
+            or (
+                original_url
+                and _problem_slug_from_url(original_url)
+                and _problem_slug_from_url(original_url) != problem.slug
+            )
+            or _normalized_sheet_title(title) != _normalized_sheet_title(problem.title)
+        )
         invalid = (
             not title
-            or bool(raw_id and (not raw_id.isdigit() or int(raw_id) < 1))
-            or bool(url and not _problem_slug_from_url(url))
-            or bool(difficulty and difficulty not in ('Easy', 'Medium', 'Hard'))
+            or bool(original_id and (not original_id.isdigit() or int(original_id) < 1))
+            or bool(original_url and not _problem_slug_from_url(original_url))
+            or bool(row.get('difficulty') and str(row.get('difficulty')).strip().title() not in ('Easy', 'Medium', 'Hard'))
         )
-        missing = not problem and (not raw_id or not url or difficulty not in ('Easy', 'Medium', 'Hard'))
+        missing = not raw_id or not _problem_slug_from_url(url) or difficulty not in ('Easy', 'Medium', 'Hard')
         if invalid:
             status_value = 'invalid'
         elif duplicate_key in seen:
             status_value = 'duplicate'
-        elif problem:
+        elif metadata_conflicts:
+            status_value = 'possible_match'
+        elif problem and not missing:
             status_value = 'already_exists'
         elif suggestions:
             status_value = 'possible_match'
@@ -1563,12 +1610,18 @@ def _preview_import_rows(rows):
             status_value = 'new'
         seen.add(duplicate_key)
         output.append({
-            **row,
+            **resolved_row,
             'row_number': index + 1,
             'status': status_value,
             'match_type': match_type,
             'existing_problem': (
-                {'id': problem.id, 'title': problem.title, 'leetcode_id': problem.leetcode_id}
+                {
+                    'id': problem.id,
+                    'title': problem.title,
+                    'leetcode_id': problem.leetcode_id,
+                    'url': problem.link,
+                    'difficulty': problem.difficulty,
+                }
                 if problem else None
             ),
             'suggestions': suggestions,

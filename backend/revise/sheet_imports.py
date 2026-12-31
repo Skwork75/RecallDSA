@@ -2,6 +2,7 @@ import csv
 import io
 import json
 import re
+import unicodedata
 import zipfile
 from xml.etree import ElementTree
 
@@ -16,27 +17,73 @@ class SheetImportError(ValueError):
 
 
 def _normalize_row(row):
-    normalized = {
-        str(key or '').strip().lower().replace('_', ' ').replace('-', ' '): value
-        for key, value in row.items()
-    }
+    columns = {}
+    for key, value in row.items():
+        role = _column_role(key)
+        if role and value not in (None, '') and role not in columns:
+            columns[role] = value
 
-    def first(*names):
-        return next((normalized[name] for name in names if normalized.get(name) not in (None, '')), '')
+    url = str(columns.get('url') or '').strip()
+    if not url:
+        url = next(
+            (
+                match.group(0)
+                for value in row.values()
+                if isinstance(value, str)
+                for match in [re.search(r'https?://(?:www\.)?leetcode\.com/problems/[\w-]+/?', value, re.I)]
+                if match
+            ),
+            '',
+        )
 
-    patterns = first('patterns', 'pattern')
+    patterns = columns.get('patterns', '')
     if isinstance(patterns, str):
         patterns = [value.strip() for value in re.split(r'[,;|]', patterns) if value.strip()]
     elif not isinstance(patterns, list):
         patterns = []
     return {
-        'title': str(first('title', 'problem title', 'name')).strip(),
-        'leetcode_id': str(first('leetcode id', 'leetcode number', 'problem id', 'id')).strip(),
-        'url': str(first('url', 'link', 'problem url')).strip(),
-        'difficulty': str(first('difficulty')).strip().title(),
+        'title': str(columns.get('title') or '').strip(),
+        'leetcode_id': str(columns.get('leetcode_id') or '').strip(),
+        'url': url,
+        'difficulty': str(columns.get('difficulty') or '').strip().title(),
         'patterns': [str(pattern).strip() for pattern in patterns if str(pattern).strip()],
-        'category': str(first('category', 'section', 'subsection')).strip(),
+        'category': str(columns.get('category') or '').strip(),
     }
+
+
+def _normalized_header(value):
+    text = str(value or '')
+    text = re.sub(r'([A-Z]+)([A-Z][a-z])', r'\1 \2', text)
+    text = re.sub(r'([a-z0-9])([A-Z])', r'\1 \2', text)
+    text = unicodedata.normalize('NFKD', text).encode('ascii', 'ignore').decode()
+    text = text.replace('#', ' number ')
+    return ' '.join(re.findall(r'[a-z0-9]+', text.casefold()))
+
+
+def _column_role(header):
+    normalized = _normalized_header(header)
+    if not normalized:
+        return None
+    tokens = set(normalized.split())
+
+    if tokens & {'url', 'link', 'hyperlink', 'href'}:
+        return 'url'
+    if tokens & {'difficulty', 'level'}:
+        return 'difficulty'
+    if tokens & {'pattern', 'patterns', 'topic', 'topics', 'tag', 'tags', 'approach'}:
+        return 'patterns'
+    if tokens & {'category', 'section', 'chapter', 'group'}:
+        return 'category'
+    if tokens & {'title', 'name', 'statement', 'exercise', 'challenge', 'task'}:
+        return 'title'
+    if normalized in {'problem', 'question', 'exercise', 'challenge', 'task'}:
+        return 'title'
+
+    id_words = {'id', 'number', 'no', 'identifier'}
+    id_context = {'leetcode', 'lc', 'problem', 'question', 'q'}
+    if normalized == 'id' or (tokens & id_words and tokens & id_context):
+        return 'leetcode_id'
+    return None
 
 
 def _parse_structured_json(data):
@@ -58,7 +105,11 @@ def _parse_structured_json(data):
 def _parse_csv(data):
     try:
         text = data.decode('utf-8-sig')
-        reader = csv.DictReader(io.StringIO(text))
+        try:
+            dialect = csv.Sniffer().sniff(text[:4096], delimiters=',;\t|')
+        except csv.Error:
+            dialect = csv.excel
+        reader = csv.DictReader(io.StringIO(text), dialect=dialect)
         if not reader.fieldnames or not any(name and name.strip() for name in reader.fieldnames):
             raise SheetImportError('The CSV needs a header row with problem columns.')
         rows = [_normalize_row(row) for row in reader]
@@ -120,7 +171,8 @@ def _rows_from_text(text):
             continue
         if re.match(r'^(?:easy|medium|hard|leetcode|problems?|questions?|patterns?|topics?)\s*:?\s*$', line, re.I):
             continue
-        title = re.sub(r'^\s*(?:leetcode\s*)?#?\d{1,7}\s*[.):\-]\s*', '', line, flags=re.I)
+        title = re.sub(r'^\s*\d{1,5}\s*\|\s*', '', line)
+        title = re.sub(r'^\s*(?:leetcode\s*)?#?\d{1,7}\s*[.):\-]\s*', '', title, flags=re.I)
         title = re.sub(r'\s*[|–-]\s*(?:easy|medium|hard)\s*$', '', title, flags=re.I).strip()
         if title and re.search(r'[A-Za-z]', title):
             rows.append(_normalize_row({
