@@ -165,7 +165,7 @@ export function AssessmentCreator({ onCreated }) {
         if (!active) return
         const problems = sheet.categories.flatMap((category) => category.problems.map((item) => item.problem))
         setSheetProblems(problems)
-        setSelectedSheetProblems(problems.map((problem) => problem.id))
+        setSelectedSheetProblems([])
         setSheetDataSlug(sheetSlug)
       })
       .catch((error) => { if (active) setSourceError(error.message) })
@@ -300,6 +300,7 @@ export function AssessmentCreator({ onCreated }) {
           </select></label>
           {sheetDataSlug === sheetSlug && sheetProblems.length > 0 && (
             <div className="assessment-source-problems">
+              <p>{selectedSheetProblems.length} of {sheetProblems.length} problems selected</p>
               <label><input checked={selectedSheetProblems.length === sheetProblems.length} onChange={(event) => setSelectedSheetProblems(event.target.checked ? sheetProblems.map((problem) => problem.id) : [])} type="checkbox" /> Select entire sheet ({sheetProblems.length})</label>
               {sheetProblems.map((problem) => <label key={problem.id}><input checked={selectedSheetProblems.includes(problem.id)} onChange={() => setSelectedSheetProblems((current) => current.includes(problem.id) ? current.filter((id) => id !== problem.id) : [...current, problem.id])} type="checkbox" /> {problem.title} · {problem.difficulty}</label>)}
             </div>
