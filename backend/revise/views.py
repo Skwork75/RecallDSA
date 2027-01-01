@@ -1763,6 +1763,8 @@ def confirm_dsasheet_import(request):
         category = row.get('category', '')
         if not isinstance(category, str) or len(category) > 255:
             return Response({'detail': f'Row {row.get("row_number", "?")} has an invalid category.'}, status=status.HTTP_400_BAD_REQUEST)
+        if not patterns and category.strip():
+            patterns = [category.strip()]
         prior = prepared_by_leetcode_id.get(leetcode_id)
         row_slug = _problem_slug_from_url(url)
         if prior:
@@ -2440,9 +2442,22 @@ def _assessment_source_problems(user, source_type, pattern_ids, sheet_slug, prob
     if source_type == 'patterns':
         if not isinstance(pattern_ids, list) or not pattern_ids or any(type(value) is not int for value in pattern_ids):
             return None, None, Response({'detail': 'Select at least one valid pattern.'}, status=status.HTTP_400_BAD_REQUEST)
-        if Pattern.objects.filter(id__in=set(pattern_ids)).count() != len(set(pattern_ids)):
+        selected_patterns = list(Pattern.objects.filter(id__in=set(pattern_ids)))
+        if len(selected_patterns) != len(set(pattern_ids)):
             return None, None, Response({'detail': 'One or more selected patterns do not exist.'}, status=status.HTTP_400_BAD_REQUEST)
-        queryset = queryset.filter(Q(pattern_id__in=pattern_ids) | Q(patterns__id__in=pattern_ids)).distinct()
+        pattern_filter = Q(pattern_id__in=pattern_ids) | Q(patterns__id__in=pattern_ids)
+        for pattern in selected_patterns:
+            name = pattern.p_name.strip()
+            category_filter = (
+                Q(sheets__category__iexact=name)
+                | Q(sheets__category__istartswith=f'{name},')
+                | Q(sheets__category__iendswith=f', {name}')
+                | Q(sheets__category__iendswith=f',{name}')
+                | Q(sheets__category__icontains=f', {name},')
+                | Q(sheets__category__icontains=f',{name},')
+            )
+            pattern_filter |= Q(pattern_id__isnull=True, patterns__isnull=True) & category_filter
+        queryset = queryset.filter(pattern_filter).distinct()
     elif source_type == 'sheet':
         sheet = _get_visible_dsasheet(user, sheet_slug)
         if sheet is None:
@@ -2477,11 +2492,7 @@ def _assessment_filtered_problems(
     user,
     base_queryset=None,
 ):
-    queryset = (base_queryset if base_queryset is not None else Problem.objects.all()).filter(
-        test_cases__isnull=False,
-        starter_code__gt='',
-        execution_config__isnull=False,
-    ).distinct()
+    queryset = base_queryset if base_queryset is not None else Problem.objects.all()
     if base_queryset is None and pattern_ids:
         queryset = queryset.filter(Q(pattern_id__in=pattern_ids) | Q(patterns__id__in=pattern_ids)).distinct()
     if difficulty != 'Mixed':
@@ -2587,7 +2598,7 @@ def create_assessment(request):
         for problem in candidates:
             buckets.setdefault(problem.difficulty, []).append(problem)
         selected = []
-        levels = ['Easy', 'Medium', 'Hard']
+        levels = ['Easy', 'Medium', 'Hard', '']
         index = 0
         while len(selected) < question_count:
             available_bucket = False
@@ -2942,7 +2953,7 @@ def finish_assessment(request, assessment_id):
                 if entry.status in ('not_visited', 'visited', 'unanswered'):
                     entry.status = 'attempted' if entry.submission_count else 'unattempted'
                     entry.save(update_fields=['status'])
-            accepted = sum(entry.status == 'accepted' for entry in entries)
+            accepted = sum(entry.status in ('accepted', 'solved') for entry in entries)
             assessment.score_percentage = round(accepted * 100 / assessment.total_problems) if assessment.total_problems else 0
             assessment.status = 'completed'
             assessment.completed_at = now

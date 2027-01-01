@@ -155,14 +155,35 @@ class PatternSerializer(serializers.ModelSerializer):
         ]
 
 
+def _problem_patterns(problem):
+    patterns = list(problem.patterns.all())
+    if problem.pattern and problem.pattern_id not in {pattern.id for pattern in patterns}:
+        patterns.append(problem.pattern)
+    if patterns:
+        return patterns
+
+    category_names = {
+        name.strip()
+        for category in problem.sheets.values_list('category', flat=True)
+        for name in (category or '').split(',')
+        if name.strip()
+    }
+    for name in category_names:
+        pattern = Pattern.objects.filter(p_name__iexact=name).first()
+        if pattern:
+            patterns.append(pattern)
+    return patterns
+
+
 class ProblemSerializer(serializers.ModelSerializer):
     pattern = PatternSerializer(read_only=True)
-    patterns = PatternSerializer(read_only=True, many=True)
+    patterns = serializers.SerializerMethodField()
     is_solved = serializers.SerializerMethodField()
+    assessment_code_ready = serializers.SerializerMethodField()
 
     class Meta:
         model = Problem
-        fields = ['id', 'slug', 'title', 'leetcode_id', 'link', 'difficulty', 'pattern', 'patterns', 'description', 'starter_code', 'execution_config', 'is_solved', 'created_at']
+        fields = ['id', 'slug', 'title', 'leetcode_id', 'link', 'difficulty', 'pattern', 'patterns', 'description', 'starter_code', 'execution_config', 'assessment_code_ready', 'is_solved', 'created_at']
 
     def get_is_solved(self, problem):
         if hasattr(problem, 'is_solved'):
@@ -171,6 +192,17 @@ class ProblemSerializer(serializers.ModelSerializer):
         if not request or not request.user.is_authenticated:
             return False
         return UserProblem.objects.filter(user=request.user, problem=problem, solved=True).exists()
+
+    def get_patterns(self, problem):
+        return PatternSerializer(_problem_patterns(problem), many=True).data
+
+    def get_assessment_code_ready(self, problem):
+        config = problem.execution_config if isinstance(problem.execution_config, dict) else {}
+        return bool(
+            problem.starter_code.strip()
+            and config.get('mode') in ('stdio', 'design', 'function')
+            and problem.test_cases.exists()
+        )
 
 
 class SampleTestCaseSerializer(serializers.ModelSerializer):
@@ -364,28 +396,26 @@ class AssessmentSerializer(serializers.ModelSerializer):
     def get_pattern_breakdown(self, assessment):
         breakdown = {}
         for entry in assessment.problems.all():
-            patterns = list(entry.problem.patterns.all())
-            if entry.problem.pattern and entry.problem.pattern not in patterns:
-                patterns.append(entry.problem.pattern)
+            patterns = _problem_patterns(entry.problem)
             if not patterns:
                 patterns = [None]
             for pattern in patterns:
                 name = pattern.p_name if pattern else 'Uncategorized'
                 totals = breakdown.setdefault(name, {'name': name, 'accepted': 0, 'attempted': 0, 'total': 0})
                 totals['total'] += 1
-                totals['accepted'] += int(entry.status == 'accepted')
-                totals['attempted'] += int(entry.submission_count > 0)
+                totals['accepted'] += int(entry.status in ('accepted', 'solved'))
+                totals['attempted'] += int(entry.submission_count > 0 or entry.status in ('solved', 'missed'))
         return list(breakdown.values())
 
     def get_difficulty_breakdown(self, assessment):
         breakdown = {}
         for entry in assessment.problems.all():
-            difficulty = entry.problem.difficulty
+            difficulty = entry.problem.difficulty or 'Unspecified'
             totals = breakdown.setdefault(difficulty, {'difficulty': difficulty, 'accepted': 0, 'attempted': 0, 'total': 0})
             totals['total'] += 1
-            totals['accepted'] += int(entry.status == 'accepted')
-            totals['attempted'] += int(entry.submission_count > 0)
-        return [breakdown[level] for level in ('Easy', 'Medium', 'Hard') if level in breakdown]
+            totals['accepted'] += int(entry.status in ('accepted', 'solved'))
+            totals['attempted'] += int(entry.submission_count > 0 or entry.status in ('solved', 'missed'))
+        return [breakdown[level] for level in ('Easy', 'Medium', 'Hard', 'Unspecified') if level in breakdown]
 
     def get_accepted_count(self, assessment):
         return sum(
@@ -395,18 +425,22 @@ class AssessmentSerializer(serializers.ModelSerializer):
 
     def get_incorrect_count(self, assessment):
         return sum(
-            entry.submission_count > 0 and entry.status not in ('accepted', 'solved')
+            entry.status == 'missed'
+            or entry.submission_count > 0 and entry.status not in ('accepted', 'solved')
             for entry in assessment.problems.all()
         )
 
     def get_unattempted_count(self, assessment):
         return sum(
-            entry.submission_count == 0
+            entry.status in ('not_visited', 'visited', 'unanswered', 'unattempted')
             for entry in assessment.problems.all()
         )
 
     def get_accuracy_percentage(self, assessment):
-        attempted = sum(entry.submission_count > 0 for entry in assessment.problems.all())
+        attempted = sum(
+            entry.submission_count > 0 or entry.status in ('solved', 'missed')
+            for entry in assessment.problems.all()
+        )
         accepted = self.get_accepted_count(assessment)
         return round(accepted * 100 / attempted) if attempted else 0
 

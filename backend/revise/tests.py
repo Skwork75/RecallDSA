@@ -1334,6 +1334,65 @@ class AssessmentTests(APITestCase):
 			for index in range(5)
 		]
 
+	def test_pattern_assessment_includes_uncoded_sheet_questions_by_category(self):
+		sheet_pattern = Pattern.objects.create(p_name='Sheet Category Pattern')
+		sheet = DSASheet.objects.create(
+			title='Saurabh sheet',
+			owner=self.user,
+			source_type=DSASheet.SourceType.USER_UPLOADED,
+			visibility=DSASheet.Visibility.PRIVATE,
+		)
+		problems = [
+			Problem.objects.create(
+				title=f'Sheet Question {index}',
+				leetcode_id=95000 + index,
+				link=f'https://leetcode.com/problems/sheet-question-{index}/',
+			)
+			for index in range(5)
+		]
+		DSASheetProblem.objects.bulk_create([
+			DSASheetProblem(sheet=sheet, problem=problem, order=index, category=sheet_pattern.p_name)
+			for index, problem in enumerate(problems, start=1)
+		])
+
+		preview = self.client.post('/api/assessments/preview/', {
+			'source_type': 'patterns',
+			'pattern_ids': [sheet_pattern.id],
+			'difficulty': 'Mixed',
+		}, format='json')
+		self.assertEqual(preview.status_code, 200)
+		self.assertEqual(preview.json()['available'], 5)
+
+		created = self.client.post('/api/assessments/create/', {
+			'source_type': 'patterns',
+			'pattern_ids': [sheet_pattern.id],
+			'difficulty': 'Mixed',
+			'question_count': 5,
+			'duration_minutes': None,
+			'randomize': False,
+		}, format='json')
+		self.assertEqual(created.status_code, 201)
+		self.assertFalse(created.json()['problems'][0]['problem']['assessment_code_ready'])
+
+		assessment_id = created.json()['id']
+		self.client.post(f'/api/assessments/{assessment_id}/start/')
+		for problem, answer in zip(problems[:2], ('solved', 'missed')):
+			response = self.client.post(
+				f'/api/assessments/{assessment_id}/submit-answer/',
+				{'problem_id': problem.id, 'status': answer},
+				format='json',
+			)
+			self.assertEqual(response.status_code, 200)
+
+		result = self.client.post(f'/api/assessments/{assessment_id}/complete/').json()
+		self.assertEqual(result['score_percentage'], 20)
+		self.assertEqual(result['accepted_count'], 1)
+		self.assertEqual(result['incorrect_count'], 1)
+		self.assertEqual(result['unattempted_count'], 3)
+		self.assertEqual(result['accuracy_percentage'], 50)
+		self.assertEqual(result['pattern_breakdown'][0]['name'], sheet_pattern.p_name)
+		self.assertEqual(result['difficulty_breakdown'][0]['difficulty'], 'Unspecified')
+
 	def test_custom_assessment_preview_create_visit_and_completion_metrics(self):
 		for index, problem in enumerate(self.problems):
 			problem.starter_code = 'def solve():\n    return 1\n'
@@ -1849,6 +1908,22 @@ class UserSheetImportTests(APITestCase):
 			list(sheet.problems.get().problem.patterns.values_list('p_name', flat=True)),
 			['Two Pointers'],
 		)
+
+	def test_csv_import_uses_sheet_category_as_pattern_when_pattern_is_missing(self):
+		upload = SimpleUploadedFile(
+			'categorized.csv',
+			b'title,leetcode_id,url,difficulty,category\nCategorized Problem,123457,https://leetcode.com/problems/categorized-problem/,Easy,Sliding Window\n',
+			content_type='text/csv',
+		)
+		preview = self.client.post('/api/sheets/import/preview/', {'file': upload}, format='multipart')
+		created = self.client.post('/api/sheets/import/confirm/', {
+			'title': 'Categorized practice',
+			'rows': preview.json()['rows'],
+		}, format='json')
+
+		self.assertEqual(created.status_code, 201)
+		problem = DSASheet.objects.get(slug=created.json()['sheet']['slug']).problems.get().problem
+		self.assertEqual(list(problem.patterns.values_list('p_name', flat=True)), ['Sliding Window'])
 
 	def test_csv_preview_accepts_630_rows(self):
 		rows = ['title,leetcode_id,url,difficulty']

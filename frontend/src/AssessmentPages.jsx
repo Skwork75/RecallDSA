@@ -19,7 +19,12 @@ function readableProblemDescription(description) {
     || 'No problem statement has been added yet.'
 }
 
-function AssessmentEditorLink({ assessmentId, problem, activeIndex, children = 'Open in RecallDSA editor' }) {
+function AssessmentEditorLink({ assessmentId, problem, activeIndex, children }) {
+  const label = children || (problem.assessment_code_ready ? 'Open in RecallDSA editor' : 'Open problem on LeetCode')
+  if (!problem.assessment_code_ready) {
+    return <a className="assessment-problem-link" href={problem.link} rel="noreferrer" target="_blank">{label}</a>
+  }
+
   return (
     <Link
       className="assessment-problem-link"
@@ -29,7 +34,7 @@ function AssessmentEditorLink({ assessmentId, problem, activeIndex, children = '
       }}
       to={`/problems/${problem.id}/code`}
     >
-      {children}
+      {label}
     </Link>
   )
 }
@@ -37,8 +42,8 @@ function AssessmentEditorLink({ assessmentId, problem, activeIndex, children = '
 export function AssessmentResults({ assessment }) {
   const missed = assessment.problems.filter((entry) => entry.status !== 'accepted' && entry.status !== 'solved')
   const accepted = assessment.accepted_count ?? assessment.problems.filter((entry) => entry.status === 'accepted' || entry.status === 'solved').length
-  const incorrect = assessment.incorrect_count ?? assessment.problems.filter((entry) => entry.submission_count > 0 && entry.status !== 'accepted').length
-  const unattempted = assessment.unattempted_count ?? assessment.problems.filter((entry) => entry.submission_count === 0).length
+  const incorrect = assessment.incorrect_count ?? assessment.problems.filter((entry) => entry.status === 'missed' || (entry.submission_count > 0 && entry.status !== 'accepted' && entry.status !== 'solved')).length
+  const unattempted = assessment.unattempted_count ?? assessment.problems.filter((entry) => ['not_visited', 'visited', 'unanswered', 'unattempted'].includes(entry.status)).length
 
   return (
     <section className="assessment-results">
@@ -593,6 +598,27 @@ function PatternAssessmentWorkspace({ assessment, setAssessment, authenticatedRe
     }
   }
 
+  const answerManually = async (status) => {
+    if (!entry || busy) return
+    setBusy('answer')
+    setSubmissionError('')
+    try {
+      const updated = await authenticatedRequest(`/api/assessments/${assessment.id}/submit-answer/`, {
+        method: 'POST',
+        body: JSON.stringify({ problem_id: entry.problem.id, status }),
+      })
+      setAssessment((current) => ({
+        ...current,
+        problems: current.problems.map((item) => item.id === updated.id ? updated : item),
+      }))
+      if (activeIndex < assessment.problems.length - 1) setActiveIndex(activeIndex + 1)
+    } catch (error) {
+      setSubmissionError(error.message)
+    } finally {
+      setBusy('')
+    }
+  }
+
   if (assessment.status === 'scheduled') {
     return (
       <section className="assessment-start-panel">
@@ -616,58 +642,73 @@ function PatternAssessmentWorkspace({ assessment, setAssessment, authenticatedRe
       <nav className="assessment-problem-nav" aria-label="Assessment question navigation">
         {assessment.problems.map((item, index) => <button className={`${index === activeIndex ? 'active' : ''} ${item.status}`} key={item.id} onClick={() => setActiveIndex(index)} type="button">{index + 1}</button>)}
       </nav>
-      <div className="pattern-assessment-columns">
-        <article className="assessment-question">
-          <div className="assessment-card-header"><span>{entry.problem.difficulty}</span>{entry.problem.patterns?.map((pattern) => <span className="question-number" key={pattern.id}>{pattern.p_name}</span>)}</div>
-          <h2>{entry.problem.title}</h2>
-          <p className="assessment-problem-description">{readableProblemDescription(entry.problem.description)}</p>
-        </article>
-        <section className="code-editor-panel assessment-code-editor-panel" aria-label="Python code editor">
-          <div className="code-editor-toolbar"><span className="code-language">Python 3</span><div className="code-editor-actions">
-            <button className="code-run-button" disabled={Boolean(busy)} onClick={() => run(`/api/problems/${entry.problem.id}/run/`, 'run')} type="button">Run samples</button>
-            <button className="code-submit-button" disabled={Boolean(busy)} onClick={submit} type="button">{busy === 'submit' ? 'Submitting...' : 'Submit solution'}</button>
-          </div></div>
-          <div className="code-monaco-container"><Editor height="100%" language="python" onChange={(value) => saveCode(value ?? '')} theme="vs-dark" value={entry.draft_code || entry.problem.starter_code || ''} /></div>
-          <div className="assessment-editor-save-status" aria-live="polite">
-            {draftSaveError ? <span role="alert">Draft save failed: {draftSaveError}</span> : draftSaved ? <span>Draft saved</span> : <span>Changes save automatically</span>}
-          </div>
-          <section className="code-bottom-panel">
-            <div className="code-tabs" role="tablist" aria-label="Assessment execution panels">
-              <button aria-selected={activeTab === 'cases'} onClick={() => setActiveTab('cases')} role="tab" type="button">Test cases</button>
-              <button aria-selected={activeTab === 'custom'} onClick={() => setActiveTab('custom')} role="tab" type="button">Custom input</button>
-              <button aria-selected={activeTab === 'results'} onClick={() => setActiveTab('results')} role="tab" type="button">Results</button>
+      {entry.problem.assessment_code_ready ? (
+        <div className="pattern-assessment-columns">
+          <article className="assessment-question">
+            <div className="assessment-card-header"><span>{entry.problem.difficulty || 'Unspecified'}</span>{entry.problem.patterns?.map((pattern) => <span className="question-number" key={pattern.id}>{pattern.p_name}</span>)}</div>
+            <h2>{entry.problem.title}</h2>
+            <p className="assessment-problem-description">{readableProblemDescription(entry.problem.description)}</p>
+          </article>
+          <section className="code-editor-panel assessment-code-editor-panel" aria-label="Python code editor">
+            <div className="code-editor-toolbar"><span className="code-language">Python 3</span><div className="code-editor-actions">
+              <button className="code-run-button" disabled={Boolean(busy)} onClick={() => run(`/api/problems/${entry.problem.id}/run/`, 'run')} type="button">Run samples</button>
+              <button className="code-submit-button" disabled={Boolean(busy)} onClick={submit} type="button">{busy === 'submit' ? 'Submitting...' : 'Submit solution'}</button>
+            </div></div>
+            <div className="code-monaco-container"><Editor height="100%" language="python" onChange={(value) => saveCode(value ?? '')} theme="vs-dark" value={entry.draft_code || entry.problem.starter_code || ''} /></div>
+            <div className="assessment-editor-save-status" aria-live="polite">
+              {draftSaveError ? <span role="alert">Draft save failed: {draftSaveError}</span> : draftSaved ? <span>Draft saved</span> : <span>Changes save automatically</span>}
             </div>
-            <div className="code-tab-content">
-              {activeTab === 'cases' && <p>Visible sample cases are evaluated when you run samples. Submission evaluates all configured cases.</p>}
-              {activeTab === 'custom' && (
-                <div className="code-custom-input">
-                  <textarea aria-label="Custom input" onChange={(event) => setCustomInput(event.target.value)} placeholder={entry.problem.execution_config?.mode === 'stdio' ? 'Enter standard input' : 'Enter JSON arguments'} value={customInput} />
-                  <button className="code-run-button" disabled={Boolean(busy)} onClick={runCustom} type="button">{busy === 'custom' ? 'Running...' : 'Run custom input'}</button>
-                </div>
-              )}
-              {activeTab === 'results' && (
-                <div className="code-results">
-                  {submissionError && <p className="code-execution-error" role="alert">{submissionError}</p>}
-                  {!submissionError && !result && <p>Run samples or submit your solution to see results.</p>}
-                  {result && (
-                    <>
-                      <div className={`code-overall-result ${result.status || ''}`}><strong>{result.status || (result.all_passed ? 'Accepted' : 'Attempted')}</strong></div>
-                      {(result.results || []).map((item) => (
-                        <article className={`code-case-result ${item.status}`} key={`${item.case}-${item.name}`}>
-                          <strong>{item.name}</strong>
-                          {item.message && <p>{item.message}</p>}
-                          {item.error && <p>{item.error.type}: {item.error.message}</p>}
-                          {!item.is_hidden && item.your_output !== undefined && <pre>{typeof item.your_output === 'string' ? item.your_output : JSON.stringify(item.your_output, null, 2)}</pre>}
-                        </article>
-                      ))}
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
+            <section className="code-bottom-panel">
+              <div className="code-tabs" role="tablist" aria-label="Assessment execution panels">
+                <button aria-selected={activeTab === 'cases'} onClick={() => setActiveTab('cases')} role="tab" type="button">Test cases</button>
+                <button aria-selected={activeTab === 'custom'} onClick={() => setActiveTab('custom')} role="tab" type="button">Custom input</button>
+                <button aria-selected={activeTab === 'results'} onClick={() => setActiveTab('results')} role="tab" type="button">Results</button>
+              </div>
+              <div className="code-tab-content">
+                {activeTab === 'cases' && <p>Visible sample cases are evaluated when you run samples. Submission evaluates all configured cases.</p>}
+                {activeTab === 'custom' && (
+                  <div className="code-custom-input">
+                    <textarea aria-label="Custom input" onChange={(event) => setCustomInput(event.target.value)} placeholder={entry.problem.execution_config?.mode === 'stdio' ? 'Enter standard input' : 'Enter JSON arguments'} value={customInput} />
+                    <button className="code-run-button" disabled={Boolean(busy)} onClick={runCustom} type="button">{busy === 'custom' ? 'Running...' : 'Run custom input'}</button>
+                  </div>
+                )}
+                {activeTab === 'results' && (
+                  <div className="code-results">
+                    {submissionError && <p className="code-execution-error" role="alert">{submissionError}</p>}
+                    {!submissionError && !result && <p>Run samples or submit your solution to see results.</p>}
+                    {result && (
+                      <>
+                        <div className={`code-overall-result ${result.status || ''}`}><strong>{result.status || (result.all_passed ? 'Accepted' : 'Attempted')}</strong></div>
+                        {(result.results || []).map((item) => (
+                          <article className={`code-case-result ${item.status}`} key={`${item.case}-${item.name}`}>
+                            <strong>{item.name}</strong>
+                            {item.message && <p>{item.message}</p>}
+                            {item.error && <p>{item.error.type}: {item.error.message}</p>}
+                            {!item.is_hidden && item.your_output !== undefined && <pre>{typeof item.your_output === 'string' ? item.your_output : JSON.stringify(item.your_output, null, 2)}</pre>}
+                          </article>
+                        ))}
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            </section>
           </section>
-        </section>
-      </div>
+        </div>
+      ) : (
+        <article className="assessment-question">
+          <div className="assessment-card-header"><span>{entry.problem.difficulty || 'Unspecified'}</span><span className="question-number">Manual check</span></div>
+          <h2>{entry.problem.title}</h2>
+          {entry.problem.description && <p className="assessment-problem-description">{readableProblemDescription(entry.problem.description)}</p>}
+          <p>This sheet question has no code tests yet. Solve it, then record your result here.</p>
+          <a className="assessment-problem-link" href={entry.problem.link} rel="noreferrer" target="_blank">Open problem on LeetCode ↗</a>
+          {submissionError && <p className="code-execution-error" role="alert">{submissionError}</p>}
+          <div className="assessment-answer-actions">
+            <button className={`assessment-answer solved ${entry.status === 'solved' ? 'selected' : ''}`} disabled={Boolean(busy)} onClick={() => answerManually('solved')} type="button">Solved</button>
+            <button className={`assessment-answer missed ${entry.status === 'missed' ? 'selected' : ''}`} disabled={Boolean(busy)} onClick={() => answerManually('missed')} type="button">Missed</button>
+          </div>
+        </article>
+      )}
       <div className="assessment-test-footer">
         <button className="secondary-button" disabled={activeIndex === 0} onClick={() => setActiveIndex(activeIndex - 1)} type="button">Previous</button>
         <button className="secondary-button" disabled={activeIndex === assessment.problems.length - 1} onClick={() => setActiveIndex(activeIndex + 1)} type="button">Next</button>
