@@ -44,6 +44,7 @@ def _normalize_row(row):
         patterns = []
     return {
         'title': _normalize_title(columns.get('title')),
+        'description': str(columns.get('description') or '').strip(),
         'leetcode_id': _normalize_leetcode_id(columns.get('leetcode_id')),
         'url': url,
         'difficulty': _normalize_difficulty(columns.get('difficulty')),
@@ -119,13 +120,15 @@ def _column_role(header):
 
     if tokens & {'url', 'link', 'hyperlink', 'href'}:
         return 'url'
+    if tokens & {'description', 'statement', 'content'}:
+        return 'description'
     if tokens & {'difficulty', 'level'}:
         return 'difficulty'
     if tokens & {'pattern', 'patterns', 'topic', 'topics', 'tag', 'tags', 'approach'}:
         return 'patterns'
     if tokens & {'category', 'section', 'chapter', 'group'}:
         return 'category'
-    if tokens & {'title', 'name', 'statement', 'exercise', 'challenge', 'task'}:
+    if tokens & {'title', 'name', 'exercise', 'challenge', 'task'}:
         return 'title'
     if normalized in {'problem', 'question', 'exercise', 'challenge', 'task'}:
         return 'title'

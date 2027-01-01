@@ -132,7 +132,9 @@
 .sheet-upload-button input { cursor: pointer; inset: 0; opacity: 0; position: absolute; width: 100%; }
 .sheet-create-form, .sheet-import-panel, .sheet-manage-problems, .assessment-source-panel { background: var(--white); border: 1px solid var(--line); display: grid; gap: 14px; margin: 18px 0; padding: 20px; }
 .sheet-create-form label, .sheet-import-fields label, .sheet-import-match label, .assessment-source-select, .assessment-source-panel > label { color: var(--muted); display: grid; font-size: 11px; gap: 6px; }
-.sheet-create-form input, .sheet-create-form textarea, .sheet-create-form select, .sheet-import-fields input, .sheet-import-fields select, .sheet-import-match select, .sheet-manage-problems > label input, .assessment-source-select select, .assessment-source-panel input, .assessment-source-panel select { background: var(--paper); border: 1px solid var(--line); color: var(--ink); min-width: 0; padding: 10px 12px; }
+.sheet-create-form input, .sheet-create-form textarea, .sheet-create-form select, .sheet-import-fields input, .sheet-import-fields textarea, .sheet-import-fields select, .sheet-import-match select, .sheet-manage-problems > label input, .assessment-source-select select, .assessment-source-panel input, .assessment-source-panel select { background: var(--paper); border: 1px solid var(--line); color: var(--ink); min-width: 0; padding: 10px 12px; }
+.sheet-import-description { grid-column: 1 / -1; }
+.sheet-import-description textarea { resize: vertical; }
 .sheet-import-panel > .section-heading { align-items: center; }
 .sheet-import-rows { display: grid; gap: 10px; max-height: 580px; overflow: auto; }
 .sheet-import-row { background: var(--paper); border: 1px solid var(--line); display: grid; gap: 12px; padding: 14px; }
@@ -271,6 +273,8 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 3px solid 
 .assessment-problem-nav button { background: var(--white); border: 1px solid var(--line); border-radius: 50%; color: var(--ink); cursor: pointer; height: 42px; width: 42px; }
 .assessment-problem-nav button.active { border-color: var(--green); box-shadow: 0 0 0 2px var(--green); }
 .assessment-problem-nav button.answered { background: var(--lime); }
+.assessment-problem-nav button.solved, .assessment-problem-nav button.accepted { background: #e8f5eb; border-color: #20723a; color: #20723a; }
+.assessment-problem-nav button.missed { background: #fcebea; border-color: #b42318; color: #b42318; }
 .assessment-question h2 { font-family: 'Fraunces', serif; font-size: clamp(28px, 4vw, 40px); letter-spacing: -.04em; margin: 20px 0 8px; }
 .assessment-question > p { color: var(--muted); line-height: 1.6; margin: 10px 0 0; }
 .assessment-problem-link { color: var(--green); display: inline-block; font-size: 14px; margin-top: 8px; }
@@ -313,9 +317,22 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 3px solid 
 .assessment-toggle-grid label { align-items: center; display: flex; font-size: 12px; gap: 8px; }
 .assessment-availability { color: var(--green); font-size: 13px; font-weight: 700; }
 .pattern-assessment-workspace { max-width: 1120px; }
+.assessment-contest-content { max-width: 1440px; }
 .pattern-assessment-columns { display: grid; gap: 16px; grid-template-columns: minmax(280px, .9fr) minmax(420px, 1.1fr); }
 .pattern-assessment-columns .assessment-question { min-height: 620px; }
 .pattern-assessment-columns .assessment-code-editor-panel { min-height: 620px; }
+.assessment-problem-meta { align-items: center; display: flex; flex-wrap: wrap; gap: 10px 16px; }
+.assessment-problem-meta > span:not(.assessment-difficulty-badge) { color: var(--muted); font-family: 'DM Mono', monospace; font-size: 11px; }
+.assessment-problem-meta > a { color: var(--green); font-size: 12px; text-decoration: none; }
+.assessment-difficulty-badge { border-radius: 999px; font-size: 11px; font-weight: 700; padding: 5px 10px; text-transform: capitalize; }
+.assessment-difficulty-badge.easy { background: #e8f5eb; color: #20723a; }
+.assessment-difficulty-badge.medium { background: #fff3d8; color: #996500; }
+.assessment-difficulty-badge.hard { background: #fcebea; color: #b42318; }
+.assessment-difficulty-badge.unspecified { background: var(--paper); color: var(--muted); }
+.assessment-problem-patterns { border-top: 1px solid var(--line); color: var(--green) !important; font-family: 'DM Mono', monospace; font-size: 11px; margin-top: 20px !important; padding-top: 14px; }
+.assessment-manual-note { color: var(--muted); font-size: 11px; }
+.assessment-code-editor-panel > .assessment-answer-actions { margin: 14px; }
+.assessment-manual-submit { align-self: flex-end; margin: 14px; }
 .assessment-problem-description { white-space: pre-line; }
 .assessment-editor-save-status { border-bottom: 1px solid var(--border-primary); color: var(--text-secondary); font-size: 11px; min-height: 28px; padding: 6px 12px; }
 .assessment-editor-save-status [role='alert'] { color: var(--status-danger); }

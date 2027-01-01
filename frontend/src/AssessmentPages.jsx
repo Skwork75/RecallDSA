@@ -19,6 +19,28 @@ function readableProblemDescription(description) {
     || 'No problem statement has been added yet.'
 }
 
+function AssessmentCodeEditor({ entry, onChange }) {
+  const [code, setCode] = useState(
+    () => entry.draft_code || entry.problem.starter_code || '# Write your Python solution here\n',
+  )
+
+  const updateCode = (value) => {
+    const nextCode = value ?? ''
+    setCode(nextCode)
+    onChange(nextCode)
+  }
+
+  return (
+    <Editor
+      height="100%"
+      language="python"
+      onChange={updateCode}
+      theme="vs-dark"
+      value={code}
+    />
+  )
+}
+
 function AssessmentEditorLink({ assessmentId, problem, activeIndex, children }) {
   const label = children || (problem.assessment_code_ready ? 'Open in RecallDSA editor' : 'Open problem on LeetCode')
   if (!problem.assessment_code_ready) {
@@ -476,13 +498,19 @@ function PatternAssessmentWorkspace({ assessment, setAssessment, authenticatedRe
   const finish = useCallback(async () => {
     if (finishing.current) return
     finishing.current = true
+    setBusy('finish')
+    setSubmissionError('')
     try {
       const completed = await authenticatedRequest(`/api/assessments/${assessment.id}/complete/`, { method: 'POST' })
       setAssessment(completed)
+    } catch (error) {
+      setSubmissionError(error.message)
+      toast.error(error.message)
     } finally {
       finishing.current = false
+      setBusy('')
     }
-  }, [assessment?.id, authenticatedRequest, setAssessment])
+  }, [assessment.id, authenticatedRequest, setAssessment])
 
   useEffect(() => {
     if (assessment.status !== 'in_progress') return undefined
@@ -603,6 +631,10 @@ function PatternAssessmentWorkspace({ assessment, setAssessment, authenticatedRe
     setBusy('answer')
     setSubmissionError('')
     try {
+      await authenticatedRequest(`/api/assessments/${assessment.id}/draft/`, {
+        method: 'POST',
+        body: JSON.stringify({ problem_id: entry.problem.id, code: entry.draft_code }),
+      })
       const updated = await authenticatedRequest(`/api/assessments/${assessment.id}/submit-answer/`, {
         method: 'POST',
         body: JSON.stringify({ problem_id: entry.problem.id, status }),
@@ -611,9 +643,10 @@ function PatternAssessmentWorkspace({ assessment, setAssessment, authenticatedRe
         ...current,
         problems: current.problems.map((item) => item.id === updated.id ? updated : item),
       }))
-      if (activeIndex < assessment.problems.length - 1) setActiveIndex(activeIndex + 1)
+      toast.success('Answer submitted. This question is not auto-graded.')
     } catch (error) {
       setSubmissionError(error.message)
+      toast.error(error.message)
     } finally {
       setBusy('')
     }
@@ -636,7 +669,7 @@ function PatternAssessmentWorkspace({ assessment, setAssessment, authenticatedRe
   return (
     <section className="pattern-assessment-workspace">
       <header className="assessment-test-heading">
-        <div><p className="eyebrow">QUESTION {activeIndex + 1} OF {assessment.total_problems}</p><h1>{entry.problem.title}</h1></div>
+        <div><p className="eyebrow">QUESTION {activeIndex + 1} OF {assessment.total_problems}</p></div>
         {assessment.deadline && <strong className={secondsLeft <= 300 ? 'time-warning' : ''}>{formatTime(secondsLeft)}</strong>}
       </header>
       <nav className="assessment-problem-nav" aria-label="Assessment question navigation">
@@ -645,16 +678,21 @@ function PatternAssessmentWorkspace({ assessment, setAssessment, authenticatedRe
       {entry.problem.assessment_code_ready ? (
         <div className="pattern-assessment-columns">
           <article className="assessment-question">
-            <div className="assessment-card-header"><span>{entry.problem.difficulty || 'Unspecified'}</span>{entry.problem.patterns?.map((pattern) => <span className="question-number" key={pattern.id}>{pattern.p_name}</span>)}</div>
+            <div className="assessment-problem-meta">
+              <span className={`assessment-difficulty-badge ${entry.problem.difficulty?.toLowerCase() || 'unspecified'}`}>{entry.problem.difficulty || 'Difficulty not set'}</span>
+              <span>LeetCode #{entry.problem.leetcode_id}</span>
+              <a href={entry.problem.link} rel="noreferrer" target="_blank">Open on LeetCode ↗</a>
+            </div>
             <h2>{entry.problem.title}</h2>
             <p className="assessment-problem-description">{readableProblemDescription(entry.problem.description)}</p>
+            {entry.problem.patterns?.length > 0 && <p className="assessment-problem-patterns">{entry.problem.patterns.map((pattern) => pattern.p_name).join(' · ')}</p>}
           </article>
           <section className="code-editor-panel assessment-code-editor-panel" aria-label="Python code editor">
             <div className="code-editor-toolbar"><span className="code-language">Python 3</span><div className="code-editor-actions">
               <button className="code-run-button" disabled={Boolean(busy)} onClick={() => run(`/api/problems/${entry.problem.id}/run/`, 'run')} type="button">Run samples</button>
               <button className="code-submit-button" disabled={Boolean(busy)} onClick={submit} type="button">{busy === 'submit' ? 'Submitting...' : 'Submit solution'}</button>
             </div></div>
-            <div className="code-monaco-container"><Editor height="100%" language="python" onChange={(value) => saveCode(value ?? '')} theme="vs-dark" value={entry.draft_code || entry.problem.starter_code || ''} /></div>
+            <div className="code-monaco-container"><AssessmentCodeEditor entry={entry} key={entry.id} onChange={saveCode} /></div>
             <div className="assessment-editor-save-status" aria-live="polite">
               {draftSaveError ? <span role="alert">Draft save failed: {draftSaveError}</span> : draftSaved ? <span>Draft saved</span> : <span>Changes save automatically</span>}
             </div>
@@ -696,23 +734,46 @@ function PatternAssessmentWorkspace({ assessment, setAssessment, authenticatedRe
           </section>
         </div>
       ) : (
-        <article className="assessment-question">
-          <div className="assessment-card-header"><span>{entry.problem.difficulty || 'Unspecified'}</span><span className="question-number">Manual check</span></div>
-          <h2>{entry.problem.title}</h2>
-          {entry.problem.description && <p className="assessment-problem-description">{readableProblemDescription(entry.problem.description)}</p>}
-          <p>This sheet question has no code tests yet. Solve it, then record your result here.</p>
-          <a className="assessment-problem-link" href={entry.problem.link} rel="noreferrer" target="_blank">Open problem on LeetCode ↗</a>
-          {submissionError && <p className="code-execution-error" role="alert">{submissionError}</p>}
-          <div className="assessment-answer-actions">
-            <button className={`assessment-answer solved ${entry.status === 'solved' ? 'selected' : ''}`} disabled={Boolean(busy)} onClick={() => answerManually('solved')} type="button">Solved</button>
-            <button className={`assessment-answer missed ${entry.status === 'missed' ? 'selected' : ''}`} disabled={Boolean(busy)} onClick={() => answerManually('missed')} type="button">Missed</button>
-          </div>
-        </article>
+        <div className="pattern-assessment-columns">
+          <article className="assessment-question">
+            <div className="assessment-problem-meta">
+              <span className={`assessment-difficulty-badge ${entry.problem.difficulty?.toLowerCase() || 'unspecified'}`}>{entry.problem.difficulty || 'Difficulty not set'}</span>
+              <span>LeetCode #{entry.problem.leetcode_id}</span>
+              <a href={entry.problem.link} rel="noreferrer" target="_blank">Open on LeetCode ↗</a>
+            </div>
+            <h2>{entry.problem.title}</h2>
+            {entry.problem.description
+              ? <p className="assessment-problem-description">{readableProblemDescription(entry.problem.description)}</p>
+              : <p className="assessment-problem-description">Problem statement is not available here. Open the LeetCode link to read it.</p>}
+            {entry.problem.patterns?.length > 0 && <p className="assessment-problem-patterns">{entry.problem.patterns.map((pattern) => pattern.p_name).join(' · ')}</p>}
+          </article>
+          <section className="code-editor-panel assessment-code-editor-panel" aria-label="Code editor">
+            <div className="code-editor-toolbar">
+              <span className="code-language">Python 3</span>
+              <span className="assessment-manual-note">Manual result check</span>
+            </div>
+            <div className="code-monaco-container">
+              <AssessmentCodeEditor entry={entry} key={entry.id} onChange={saveCode} />
+            </div>
+            <div className="assessment-editor-save-status" aria-live="polite">
+              {draftSaveError ? <span role="alert">Draft save failed: {draftSaveError}</span> : draftSaved ? <span>Draft saved</span> : <span>Changes save automatically</span>}
+            </div>
+            {submissionError && <p className="code-execution-error" role="alert">{submissionError}</p>}
+            <button
+              className="code-submit-button assessment-manual-submit"
+              disabled={Boolean(busy)}
+              onClick={() => answerManually('attempted')}
+              type="button"
+            >
+              {busy === 'answer' ? 'Submitting...' : 'Submit'}
+            </button>
+          </section>
+        </div>
       )}
       <div className="assessment-test-footer">
         <button className="secondary-button" disabled={activeIndex === 0} onClick={() => setActiveIndex(activeIndex - 1)} type="button">Previous</button>
         <button className="secondary-button" disabled={activeIndex === assessment.problems.length - 1} onClick={() => setActiveIndex(activeIndex + 1)} type="button">Next</button>
-        <button className="primary-button" onClick={finish} type="button">Finish assessment</button>
+        <button className="primary-button" disabled={Boolean(busy)} onClick={finish} type="button">{busy === 'finish' ? 'Submitting...' : 'Submit assessment'}</button>
       </div>
     </section>
   )
@@ -820,7 +881,7 @@ export function AssessmentView() {
 
   return (
     <main className="assessment-page">
-      <div className="assessment-page-content">
+      <div className={`assessment-page-content ${assessment?.selected_patterns?.length ? 'assessment-contest-content' : ''}`}>
         {assessment?.selected_patterns?.length > 0 && (
           <PatternAssessmentWorkspace assessment={assessment} authenticatedRequest={authenticatedRequest} setAssessment={setAssessment} />
         )}

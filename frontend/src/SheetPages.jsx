@@ -209,6 +209,7 @@ export function SheetExplorer() {
                     <label>URL<input onChange={(event) => updateImportRow(index, { url: event.target.value })} value={row.url} /></label>
                     <label>Difficulty<select onChange={(event) => updateImportRow(index, { difficulty: event.target.value })} value={row.difficulty}><option value="">Select</option><option>Easy</option><option>Medium</option><option>Hard</option></select></label>
                     <label>Patterns<input onChange={(event) => updateImportRow(index, { patterns: event.target.value.split(',').map((name) => name.trim()).filter(Boolean) })} value={(row.patterns || []).join(', ')} /></label>
+                    <label className="sheet-import-description">Problem description<textarea onChange={(event) => updateImportRow(index, { description: event.target.value })} rows={5} value={row.description || ''} /></label>
                   </div>
                   {(row.existing_problem || row.suggestions?.length > 0) && (
                     <div className="sheet-import-match">

@@ -1763,6 +1763,9 @@ def confirm_dsasheet_import(request):
         category = row.get('category', '')
         if not isinstance(category, str) or len(category) > 255:
             return Response({'detail': f'Row {row.get("row_number", "?")} has an invalid category.'}, status=status.HTTP_400_BAD_REQUEST)
+        problem_description = row.get('description', '')
+        if not isinstance(problem_description, str) or len(problem_description) > 50000:
+            return Response({'detail': f'Row {row.get("row_number", "?")} has an invalid problem description.'}, status=status.HTTP_400_BAD_REQUEST)
         if not patterns and category.strip():
             patterns = [category.strip()]
         prior = prepared_by_leetcode_id.get(leetcode_id)
@@ -1795,6 +1798,8 @@ def confirm_dsasheet_import(request):
                 return Response({'detail': f'Rows for LeetCode #{leetcode_id} have too many category labels.'}, status=status.HTTP_400_BAD_REQUEST)
             if not prior['difficulty']:
                 prior['difficulty'] = difficulty
+            if not prior['description']:
+                prior['description'] = problem_description
             continue
         if matched and matched.id in seen_problem_ids:
             return Response({'detail': f'Row {row.get("row_number", "?")} duplicates another selected catalog problem.'}, status=status.HTTP_400_BAD_REQUEST)
@@ -1807,6 +1812,7 @@ def confirm_dsasheet_import(request):
             'leetcode_id': leetcode_id,
             'url': url,
             'difficulty': difficulty,
+            'description': problem_description,
             'existing_problem': matched,
             'patterns': patterns,
             'categories': categories,
@@ -1835,10 +1841,14 @@ def confirm_dsasheet_import(request):
                     leetcode_id=prepared['leetcode_id'],
                     link=prepared['url'],
                     difficulty=prepared['difficulty'],
+                    description=prepared['description'],
                 )
                 imported_count += 1
             else:
                 matched_count += 1
+                if prepared['description'] and not problem.description:
+                    problem.description = prepared['description']
+                    problem.save(update_fields=['description'])
             pattern_records = []
             for pattern_name in prepared['patterns']:
                 pattern = Pattern.objects.filter(p_name__iexact=pattern_name).first()
@@ -2922,8 +2932,8 @@ def submit_assessment_answer(request, assessment_id):
 
     problem_id = request.data.get('problem_id')
     answer = request.data.get('status')
-    if answer not in ('solved', 'missed'):
-        return Response({'detail': 'status must be either solved or missed.'}, status=status.HTTP_400_BAD_REQUEST)
+    if answer not in ('solved', 'missed', 'attempted'):
+        return Response({'detail': 'status must be solved, missed, or attempted.'}, status=status.HTTP_400_BAD_REQUEST)
     if not isinstance(problem_id, int) or isinstance(problem_id, bool):
         return Response({'detail': 'problem_id must be an integer.'}, status=status.HTTP_400_BAD_REQUEST)
     try:

@@ -404,7 +404,7 @@ class AssessmentSerializer(serializers.ModelSerializer):
                 totals = breakdown.setdefault(name, {'name': name, 'accepted': 0, 'attempted': 0, 'total': 0})
                 totals['total'] += 1
                 totals['accepted'] += int(entry.status in ('accepted', 'solved'))
-                totals['attempted'] += int(entry.submission_count > 0 or entry.status in ('solved', 'missed'))
+                totals['attempted'] += int(entry.submission_count > 0 or entry.status in ('solved', 'missed', 'attempted'))
         return list(breakdown.values())
 
     def get_difficulty_breakdown(self, assessment):
@@ -414,7 +414,7 @@ class AssessmentSerializer(serializers.ModelSerializer):
             totals = breakdown.setdefault(difficulty, {'difficulty': difficulty, 'accepted': 0, 'attempted': 0, 'total': 0})
             totals['total'] += 1
             totals['accepted'] += int(entry.status in ('accepted', 'solved'))
-            totals['attempted'] += int(entry.submission_count > 0 or entry.status in ('solved', 'missed'))
+            totals['attempted'] += int(entry.submission_count > 0 or entry.status in ('solved', 'missed', 'attempted'))
         return [breakdown[level] for level in ('Easy', 'Medium', 'Hard', 'Unspecified') if level in breakdown]
 
     def get_accepted_count(self, assessment):
@@ -438,7 +438,7 @@ class AssessmentSerializer(serializers.ModelSerializer):
 
     def get_accuracy_percentage(self, assessment):
         attempted = sum(
-            entry.submission_count > 0 or entry.status in ('solved', 'missed')
+            entry.submission_count > 0 or entry.status in ('solved', 'missed', 'attempted')
             for entry in assessment.problems.all()
         )
         accepted = self.get_accepted_count(assessment)

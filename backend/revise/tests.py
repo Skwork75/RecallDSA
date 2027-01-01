@@ -1376,7 +1376,7 @@ class AssessmentTests(APITestCase):
 
 		assessment_id = created.json()['id']
 		self.client.post(f'/api/assessments/{assessment_id}/start/')
-		for problem, answer in zip(problems[:2], ('solved', 'missed')):
+		for problem, answer in zip(problems[:3], ('solved', 'missed', 'attempted')):
 			response = self.client.post(
 				f'/api/assessments/{assessment_id}/submit-answer/',
 				{'problem_id': problem.id, 'status': answer},
@@ -1388,8 +1388,8 @@ class AssessmentTests(APITestCase):
 		self.assertEqual(result['score_percentage'], 20)
 		self.assertEqual(result['accepted_count'], 1)
 		self.assertEqual(result['incorrect_count'], 1)
-		self.assertEqual(result['unattempted_count'], 3)
-		self.assertEqual(result['accuracy_percentage'], 50)
+		self.assertEqual(result['unattempted_count'], 2)
+		self.assertEqual(result['accuracy_percentage'], 33)
 		self.assertEqual(result['pattern_breakdown'][0]['name'], sheet_pattern.p_name)
 		self.assertEqual(result['difficulty_breakdown'][0]['difficulty'], 'Unspecified')
 
@@ -1881,7 +1881,7 @@ class UserSheetImportTests(APITestCase):
 	def test_csv_preview_and_confirm_create_a_private_user_sheet(self):
 		upload = SimpleUploadedFile(
 			'practice.csv',
-			b'title,leetcode_id,url,difficulty,pattern\nImported Problem,123456,https://leetcode.com/problems/imported-problem/,Easy,Two Pointers\n',
+			b'title,leetcode_id,url,difficulty,pattern,description\nImported Problem,123456,https://leetcode.com/problems/imported-problem/,Easy,Two Pointers,"<p>Find the required pair.</p>"\n',
 			content_type='text/csv',
 		)
 		preview = self.client.post('/api/sheets/import/preview/', {'file': upload}, format='multipart')
@@ -1904,6 +1904,7 @@ class UserSheetImportTests(APITestCase):
 		self.assertEqual(sheet.source_type, DSASheet.SourceType.USER_UPLOADED)
 		self.assertEqual(sheet.visibility, DSASheet.Visibility.PRIVATE)
 		self.assertEqual(sheet.problems.get().category, 'Two Pointers')
+		self.assertEqual(sheet.problems.get().problem.description, '<p>Find the required pair.</p>')
 		self.assertEqual(
 			list(sheet.problems.get().problem.patterns.values_list('p_name', flat=True)),
 			['Two Pointers'],
@@ -2164,6 +2165,7 @@ class SheetImportParserTests(SimpleTestCase):
 
 		self.assertEqual(rows, [{
 			'title': 'Two Sum',
+			'description': '',
 			'leetcode_id': '1',
 			'url': 'https://leetcode.com/problemset/?search=1',
 			'difficulty': '',
