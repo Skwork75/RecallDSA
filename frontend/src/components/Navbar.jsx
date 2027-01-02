@@ -9,7 +9,6 @@ const navItems = [
   { label: 'Sheets', to: '/sheets', icon: '▤' },
   { label: 'Revisions', to: '/revisions', icon: '◷' },
   { label: 'Assessments', to: '/assessments', icon: '◇' },
-  { label: 'Analytics', to: '/analytics', icon: '▥' },
 ]
 
 function Brand() {

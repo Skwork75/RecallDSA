@@ -34,8 +34,9 @@ function ChartPanel({ title, eyebrow, children, className = '' }) {
   )
 }
 
-function AnalyticsPage() {
+function AnalyticsPage({ compact = false }) {
   const { authenticatedRequest } = useAuth()
+  const activityWindowDays = compact ? 365 : 90
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -45,7 +46,7 @@ function AnalyticsPage() {
     Promise.all([
       authenticatedRequest('/api/analytics/pattern-strength/'),
       authenticatedRequest('/api/analytics/recommendations/'),
-      authenticatedRequest('/api/analytics/activity-heatmap/'),
+      authenticatedRequest(`/api/analytics/activity-heatmap/?days=${activityWindowDays}`),
       authenticatedRequest('/api/analytics/confidence-trend/'),
     ]).then(([patternStrength, recommendations, activity, confidenceTrend]) => {
       if (active) setData({ patternStrength, recommendations, activity, confidenceTrend })
@@ -55,7 +56,7 @@ function AnalyticsPage() {
       if (active) setLoading(false)
     })
     return () => { active = false }
-  }, [authenticatedRequest])
+  }, [activityWindowDays, authenticatedRequest])
 
   const rankedPatterns = useMemo(
     () => (data?.patternStrength.patterns ?? []).filter((pattern) => pattern.average_confidence !== null),
@@ -75,15 +76,16 @@ function AnalyticsPage() {
     start: firstHeatmapDay ? new Date(`${firstHeatmapDay}T00:00:00`) : new Date(),
     end: lastHeatmapDay ? new Date(`${lastHeatmapDay}T00:00:00`) : new Date(),
   }), [firstHeatmapDay, lastHeatmapDay])
+  const PageContainer = compact ? 'div' : 'main'
 
   return (
-    <main className="analytics-page">
+    <PageContainer className={`analytics-page${compact ? ' profile-analytics-page' : ''}`}>
       <div className="analytics-content">
-          <section className="analytics-intro">
+          {!compact && <section className="analytics-intro">
             <p className="eyebrow">LEARN FROM YOUR REVIEWS</p>
             <h1>Patterns, not guesswork.</h1>
             <p>See where your recall is growing, where to focus next, and how consistently you have been practicing.</p>
-          </section>
+          </section>}
 
           {loading && <div className="analytics-state" role="status">Loading your analytics…</div>}
           {error && <div className="analytics-state analytics-error" role="alert">{error}</div>}
@@ -95,6 +97,24 @@ function AnalyticsPage() {
                 <article><span>Patterns with reviews</span><strong>{rankedPatterns.length}</strong></article>
                 <article><span>Overall confidence</span><strong>{data.patternStrength.summary.average_confidence === null ? '—' : `${data.patternStrength.summary.average_confidence}/5`}</strong></article>
               </section>
+
+              {compact && (
+                <section aria-label="Recent review activity" className="analytics-panel profile-activity-panel">
+                  <div className="analytics-heatmap-summary">
+                    <span>{data.activity.reduce((sum, day) => sum + day.count, 0)} reviews in the last year</span>
+                    <div className="heatmap-scale" aria-label="Less to more activity"><span>Less</span>{[0, 1, 2, 3, 4].map((level) => <i className={`heatmap-level-${level}`} key={level} />)}<span>More</span></div>
+                  </div>
+                  <div className="analytics-heatmap" aria-label="Daily review activity for the last 90 days">
+                    <CalendarHeatmap
+                      endDate={dayLabels.end}
+                      startDate={dayLabels.start}
+                      values={heatmapValues.map((day) => ({ ...day, date: new Date(`${day.date}T00:00:00`) }))}
+                      classForValue={(day) => `heatmap-level-${!day || day.count === 0 ? 0 : day.count < 3 ? 1 : day.count < 6 ? 2 : day.count < 10 ? 3 : 4}`}
+                      tooltipDataAttrs={(day) => ({ 'aria-label': `${day.date.toLocaleDateString()}: ${day.count} reviews` })}
+                    />
+                  </div>
+                </section>
+              )}
 
               <div className="analytics-chart-grid">
                 <ChartPanel className="analytics-panel-wide" eyebrow="RECALL STRENGTH" title="Confidence by pattern">
@@ -149,7 +169,7 @@ function AnalyticsPage() {
                   )}
                 </ChartPanel>
 
-                <ChartPanel className="analytics-panel-wide" eyebrow="CONSISTENCY" title="Review activity">
+                {!compact && <ChartPanel className="analytics-panel-wide" eyebrow="CONSISTENCY" title="Review activity">
                   <div className="analytics-heatmap-summary">
                     <span>{data.activity.reduce((sum, day) => sum + day.count, 0)} reviews in the last 90 days</span>
                     <div className="heatmap-scale" aria-label="Less to more activity"><span>Less</span>{[0, 1, 2, 3, 4].map((level) => <i className={`heatmap-level-${level}`} key={level} />)}<span>More</span></div>
@@ -163,7 +183,7 @@ function AnalyticsPage() {
                       tooltipDataAttrs={(day) => ({ 'aria-label': `${day.date.toLocaleDateString()}: ${day.count} reviews` })}
                     />
                   </div>
-                </ChartPanel>
+                </ChartPanel>}
               </div>
 
               <section className="analytics-recommendations">
@@ -191,7 +211,7 @@ function AnalyticsPage() {
             </>
           )}
       </div>
-    </main>
+    </PageContainer>
   )
 }
 

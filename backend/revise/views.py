@@ -3333,7 +3333,14 @@ def _daily_review_window(days):
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def activity_heatmap(request):
-    first_day, today, start, end = _daily_review_window(90)
+    try:
+        days = int(request.query_params.get('days', 90))
+    except (TypeError, ValueError):
+        return Response({'detail': 'days must be 90 or 365.'}, status=status.HTTP_400_BAD_REQUEST)
+    if days not in (90, 365):
+        return Response({'detail': 'days must be 90 or 365.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    first_day, today, start, end = _daily_review_window(days)
     counts = {
         row['review_day']: row['count']
         for row in ReviewEvent.objects.filter(

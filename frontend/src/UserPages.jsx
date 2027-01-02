@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { useForm, useWatch } from 'react-hook-form'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from './context/useAuth.js'
+
+const ProfileAnalytics = lazy(() => import('./AnalyticsPage.jsx'))
 
 const settingsTabs = [
   { id: 'preferences', label: 'Preferences' },
@@ -127,6 +129,17 @@ export function ProfilePage() {
         <article><span>Problems solved</span><strong>{profile.stats.problems_solved}</strong><small>In your recall history</small></article>
         <article><span>Problems tracked</span><strong>{profile.stats.problems_tracked}</strong><small>In your review queue</small></article>
         <article><span>Assessments</span><strong>{profile.stats.assessments_completed}</strong><small>Completed assessments</small></article>
+      </section>
+
+      <section aria-labelledby="profile-analytics-title" className="profile-analytics-section">
+        <div className="profile-analytics-heading">
+          <p className="eyebrow">YOUR PROGRESS</p>
+          <h2 id="profile-analytics-title">Analytics</h2>
+          <p>Review your practice activity, recall strength, and areas to focus on next.</p>
+        </div>
+        <Suspense fallback={<div className="analytics-state" role="status">Loading your analytics…</div>}>
+          <ProfileAnalytics compact />
+        </Suspense>
       </section>
 
       <div className="profile-footer"><span>Keep your account details up to date.</span><Link to="/settings">Manage settings <span aria-hidden="true">↗</span></Link></div>
