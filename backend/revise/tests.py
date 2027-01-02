@@ -1261,6 +1261,12 @@ class AnalyticsTests(APITestCase):
 		self.assertEqual(len(year_activity.json()), 365)
 		self.assertEqual(year_activity.json()[-1]['count'], 1)
 
+		calendar_activity = self.client.get('/api/analytics/activity-heatmap/?days=year')
+		self.assertEqual(calendar_activity.status_code, 200)
+		calendar_start = timezone.localdate().replace(year=timezone.localdate().year - 1, day=1)
+		self.assertEqual(calendar_activity.json()[0]['date'], calendar_start.isoformat())
+		self.assertEqual(calendar_activity.json()[-1]['count'], 1)
+
 		confidence = self.client.get('/api/analytics/confidence-trend/')
 		self.assertEqual(confidence.status_code, 200)
 		self.assertEqual(len(confidence.json()), 30)

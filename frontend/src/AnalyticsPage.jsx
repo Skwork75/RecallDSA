@@ -36,7 +36,7 @@ function ChartPanel({ title, eyebrow, children, className = '' }) {
 
 function AnalyticsPage({ compact = false }) {
   const { authenticatedRequest } = useAuth()
-  const activityWindowDays = compact ? 365 : 90
+  const activityWindowDays = compact ? 'year' : 90
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
