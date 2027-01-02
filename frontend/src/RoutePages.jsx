@@ -23,6 +23,18 @@ function useRequest(path, reloadKey = 0) {
   return state
 }
 
+function getProblemPatternNames(problem) {
+  const names = (Array.isArray(problem.patterns) ? problem.patterns : [])
+    .map(({ p_name }) => p_name)
+    .filter(Boolean)
+
+  if (problem.pattern?.p_name && !names.includes(problem.pattern.p_name)) {
+    names.push(problem.pattern.p_name)
+  }
+
+  return names.length ? names : ['Uncategorized pattern']
+}
+
 export function ProblemsPage() {
   const [reloadKey, setReloadKey] = useState(0)
   const [addModalOpen, setAddModalOpen] = useState(false)
@@ -32,7 +44,7 @@ export function ProblemsPage() {
   const [removingId, setRemovingId] = useState(null)
   const [search, setSearch] = useState('')
   const [difficultyFilter, setDifficultyFilter] = useState('all')
-  const [patternFilter, setPatternFilter] = useState('all')
+  const [selectedPatterns, setSelectedPatterns] = useState([])
   const [reviewFilter, setReviewFilter] = useState('all')
   const { authenticatedRequest } = useAuth()
   const { data, loading, error } = useRequest('/api/problems/tracked/', reloadKey)
@@ -41,12 +53,12 @@ export function ProblemsPage() {
   const recentlySynced = problems
     .filter(({ recently_synced }) => recently_synced)
     .sort((left, right) => new Date(right.accepted_at) - new Date(left.accepted_at))
-  const availablePatterns = [...new Set(problems.map(({ problem }) => problem.pattern?.p_name || 'Uncategorized pattern'))].sort()
+  const availablePatterns = [...new Set(problems.flatMap(({ problem }) => getProblemPatternNames(problem)))].sort()
   const filteredProblems = problems.filter((entry) => {
-    const patternName = entry.problem.pattern?.p_name || 'Uncategorized pattern'
-    const matchesSearch = `${entry.problem.title} ${patternName}`.toLowerCase().includes(search.trim().toLowerCase())
+    const patternNames = getProblemPatternNames(entry.problem)
+    const matchesSearch = `${entry.problem.title} ${patternNames.join(' ')}`.toLowerCase().includes(search.trim().toLowerCase())
     const matchesDifficulty = difficultyFilter === 'all' || entry.problem.difficulty === difficultyFilter
-    const matchesPattern = patternFilter === 'all' || patternName === patternFilter
+    const matchesPattern = selectedPatterns.length === 0 || patternNames.some((name) => selectedPatterns.includes(name))
     const matchesReviewStatus = reviewFilter === 'all'
       || (reviewFilter === 'reviewed' ? Boolean(entry.last_reviewed_at) : !entry.last_reviewed_at)
     return matchesSearch && matchesDifficulty && matchesPattern && matchesReviewStatus
@@ -115,7 +127,7 @@ export function ProblemsPage() {
         </span>
       </div>
       <h3>{problem.title}</h3>
-      <p className="pattern-label">{problem.pattern?.p_name || 'Uncategorized pattern'}</p>
+      <p className="pattern-label">{getProblemPatternNames(problem).join(' · ')}</p>
       <div className="card-footer">
         <Link to={`/problems/${problem.id}`}>Open Problem <span>↗</span></Link>
         <div className="problem-card-actions">
@@ -167,7 +179,33 @@ export function ProblemsPage() {
           <label className="search-field"><span aria-hidden="true">⌕</span><input aria-label="Search tracked problems" onChange={(event) => setSearch(event.target.value)} placeholder="Search problems or patterns" value={search} /></label>
           <div className="problem-filter-selects">
             <label>Difficulty<select aria-label="Filter by difficulty" onChange={(event) => setDifficultyFilter(event.target.value)} value={difficultyFilter}><option value="all">All difficulties</option>{['Easy', 'Medium', 'Hard'].map((difficulty) => <option key={difficulty} value={difficulty}>{difficulty}</option>)}</select></label>
-            <label>Pattern<select aria-label="Filter by pattern" onChange={(event) => setPatternFilter(event.target.value)} value={patternFilter}><option value="all">All patterns</option>{availablePatterns.map((pattern) => <option key={pattern} value={pattern}>{pattern}</option>)}</select></label>
+            <details className="pattern-filter-dropdown">
+              <summary aria-label="Filter by pattern">
+                <span>Pattern</span>
+                <span>{selectedPatterns.length ? `${selectedPatterns.length} selected` : 'All patterns'}</span>
+              </summary>
+              <div aria-label="Filter by pattern" className="pattern-filter-options" role="group">
+                {availablePatterns.map((pattern) => (
+                  <label className="pattern-filter-option" key={pattern}>
+                    <input
+                      checked={selectedPatterns.includes(pattern)}
+                      onChange={(event) => setSelectedPatterns((current) => (
+                        event.target.checked
+                          ? [...current, pattern]
+                          : current.filter((selected) => selected !== pattern)
+                      ))}
+                      type="checkbox"
+                    />
+                    <span>{pattern}</span>
+                  </label>
+                ))}
+                {selectedPatterns.length > 0 && (
+                  <button className="pattern-filter-clear" onClick={() => setSelectedPatterns([])} type="button">
+                    Clear selected
+                  </button>
+                )}
+              </div>
+            </details>
             <label>Review status<select aria-label="Filter by review status" onChange={(event) => setReviewFilter(event.target.value)} value={reviewFilter}><option value="all">All statuses</option><option value="reviewed">Reviewed</option><option value="not-reviewed">Not reviewed</option></select></label>
           </div>
         </div>

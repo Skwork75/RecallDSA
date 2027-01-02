@@ -6,7 +6,6 @@ import { useAuth } from '../context/useAuth.js'
 const navItems = [
   { label: 'Dashboard', to: '/dashboard', icon: '▦' },
   { label: 'Problems', to: '/problems', icon: '⌘' },
-  { label: 'Patterns', to: '/patterns', icon: '◇' },
   { label: 'Sheets', to: '/sheets', icon: '▤' },
   { label: 'Revisions', to: '/revisions', icon: '◷' },
   { label: 'Assessments', to: '/assessments', icon: '◇' },
