@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import toast, { Toaster } from 'react-hot-toast'
-import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useAuth } from './context/useAuth.js'
 import { SheetDetail, SheetExplorer } from './SheetPages.jsx'
 import { AssessmentCard, AssessmentCreator, AssessmentHistory, AssessmentView } from './AssessmentPages.jsx'
@@ -21,8 +21,6 @@ import { PatternDetailPage, PatternsPage } from './Patterns.jsx'
 const AnalyticsPage = lazy(() => import('./AnalyticsPage.jsx'))
 const DashboardOverview = lazy(() => import('./DashboardOverview.jsx'))
 const CodeEditorPage = lazy(() => import('./CodeEditorPage.jsx'))
-
-const difficultyStyles = { Easy: 'easy', Medium: 'medium', Hard: 'hard' }
 
 function Logo() {
   return <div className="brand-lockup"><span className="brand-mark">R</span><span>Recall<span>DSA</span></span></div>
@@ -67,65 +65,6 @@ function RevisionTimer() {
 }
 
 function ConfidenceModal({ problem, onClose, onSubmit, submitting }) {
-function AiHintAssistantModal({ problem, onClose }) {
-  const [hintLevel, setHintLevel] = useState(1)
-  const [loading, setLoading] = useState(false)
-  const [hintText, setHintText] = useState('')
-
-  const hints = {
-    1: `Level 1 (Pattern Insight): For "${problem?.title || 'this problem'}", consider what data structure or pattern allows $O(1)$ lookup or sliding traversal. Think about using a hash map or two pointers to avoid $O(N^2)$ brute force.`,
-    2: `Level 2 (Approach Blueprint): Maintain state as you iterate through the input. If you need to track previously seen elements or maintain a window, consider storing indices or frequencies in a hash table or priority queue.`,
-    3: `Level 3 (Core Algorithm Skeleton): \n\n\`\`\`python\n# Recommended approach skeleton\ndef solve(nums):\n    seen = {}\n    for i, num in enumerate(nums):\n        complement = target - num\n        if complement in seen:\n            return [seen[complement], i]\n        seen[num] = i\n    return []\n\`\`\``,
-  }
-
-  const handleAskAi = (level) => {
-    setHintLevel(level)
-    setLoading(true)
-    setHintText('')
-    setTimeout(() => {
-      setHintText(hints[level])
-      setLoading(false)
-    }, 400)
-  }
-
-  useEffect(() => {
-    handleAskAi(1)
-  }, [problem])
-
-  return (
-    <div className="review-modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) onClose() }} role="presentation">
-      <div className="review-modal max-w-xl" role="dialog" aria-modal="true">
-        <div className="flex items-center justify-between mb-4">
-          <div>
-            <p className="eyebrow text-emerald-600">AI SOCRATIC TUTOR</p>
-            <h2 className="text-xl font-bold">Hints for {problem?.title}</h2>
-          </div>
-          <button onClick={onClose} className="text-muted hover:text-ink text-lg px-2 py-1" type="button">✕</button>
-        </div>
-        <p className="text-sm text-muted mb-4">Stuck on this problem? Get progressive hints without spoiling the full solution.</p>
-        <div className="flex gap-2 mb-4">
-          {[1, 2, 3].map((lvl) => (
-            <button
-              key={lvl}
-              onClick={() => handleAskAi(lvl)}
-              className={`px-3 py-1.5 rounded text-xs font-semibold border transition-all ${hintLevel === lvl ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-surface text-ink border-line'}`}
-              type="button"
-            >
-              Level {lvl} Hint
-            </button>
-          ))}
-        </div>
-        <div className="bg-surface border border-line rounded-lg p-4 min-h-[140px] text-sm text-ink mb-6 font-mono whitespace-pre-line overflow-y-auto">
-          {loading ? 'Thinking through optimal patterns...' : hintText}
-        </div>
-        <div className="flex justify-end">
-          <button onClick={onClose} className="primary-button" type="button">Got it, thanks!</button>
-        </div>
-      </div>
-    </div>
-  )
-}
-
   const [confidence, setConfidence] = useState(3)
   const cancelButtonRef = useRef(null)
   const reduceMotion = useReducedMotion()
@@ -211,6 +150,70 @@ function AiHintAssistantModal({ problem, onClose }) {
   )
 }
 
+function AiHintAssistantModal({ problem, onClose }) {
+  const [hintLevel, setHintLevel] = useState(1)
+  const [loading, setLoading] = useState(true)
+  const [hintText, setHintText] = useState('')
+
+  const hints = useMemo(() => ({
+    1: `Level 1 (Pattern Insight): For "${problem?.title || 'this problem'}", consider what data structure or pattern allows $O(1)$ lookup or sliding traversal. Think about using a hash map or two pointers to avoid $O(N^2)$ brute force.`,
+    2: `Level 2 (Approach Blueprint): Maintain state as you iterate through the input. If you need to track previously seen elements or maintain a window, consider storing indices or frequencies in a hash table or priority queue.`,
+    3: `Level 3 (Core Algorithm Skeleton): \n\n\`\`\`python\n# Recommended approach skeleton\ndef solve(nums):\n    seen = {}\n    for i, num in enumerate(nums):\n        complement = target - num\n        if complement in seen:\n            return [seen[complement], i]\n        seen[num] = i\n    return []\n\`\`\``,
+  }), [problem?.title])
+
+  const handleAskAi = (level) => {
+    setHintLevel(level)
+    setLoading(true)
+    setHintText('')
+    setTimeout(() => {
+      setHintText(hints[level])
+      setLoading(false)
+    }, 400)
+  }
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setHintLevel(1)
+      setHintText(hints[1])
+      setLoading(false)
+    }, 400)
+    return () => window.clearTimeout(timer)
+  }, [hints])
+
+  return (
+    <div className="review-modal-backdrop" onClick={(event) => { if (event.target === event.currentTarget) onClose() }} role="presentation">
+      <div className="review-modal max-w-xl" role="dialog" aria-modal="true">
+        <div className="flex items-center justify-between mb-4">
+          <div>
+            <p className="eyebrow text-emerald-600">AI SOCRATIC TUTOR</p>
+            <h2 className="text-xl font-bold">Hints for {problem?.title}</h2>
+          </div>
+          <button onClick={onClose} className="text-muted hover:text-ink text-lg px-2 py-1" type="button">✕</button>
+        </div>
+        <p className="text-sm text-muted mb-4">Stuck on this problem? Get progressive hints without spoiling the full solution.</p>
+        <div className="flex gap-2 mb-4">
+          {[1, 2, 3].map((level) => (
+            <button
+              key={level}
+              onClick={() => handleAskAi(level)}
+              className={`px-3 py-1.5 rounded text-xs font-semibold border transition-all ${hintLevel === level ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-surface text-ink border-line'}`}
+              type="button"
+            >
+              Level {level} Hint
+            </button>
+          ))}
+        </div>
+        <div className="bg-surface border border-line rounded-lg p-4 min-h-[140px] text-sm text-ink mb-6 font-mono whitespace-pre-line overflow-y-auto">
+          {loading ? 'Thinking through optimal patterns...' : hintText}
+        </div>
+        <div className="flex justify-end">
+          <button onClick={onClose} className="primary-button" type="button">Got it, thanks!</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function AuthScreen({ theme, onToggle }) {
   const { login, register } = useAuth()
   const location = useLocation()
@@ -282,44 +285,33 @@ function AuthScreen({ theme, onToggle }) {
 
 function Dashboard() {
   const { user, authenticatedRequest } = useAuth()
-  const [questions, setQuestions] = useState([])
-  const [query, setQuery] = useState('')
-  const [difficulty, setDifficulty] = useState('All')
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
-  const [solvedIds, setSolvedIds] = useState(new Set())
   const [solvingId, setSolvingId] = useState(null)
   const [reviewProblem, setReviewProblem] = useState(null)
   const [todayRevisions, setTodayRevisions] = useState([])
   const [dashboardMetrics, setDashboardMetrics] = useState(null)
-  const [dashboardInsights, setDashboardInsights] = useState(null)
   const [dashboardLoading, setDashboardLoading] = useState(true)
   const [aiHintProblem, setAiHintProblem] = useState(null)
   const [dashboardError, setDashboardError] = useState('')
 
   useEffect(() => {
-    const fetchQuestions = async () => {
-      try {
-        const problemList = await authenticatedRequest('/api/home/')
-        setQuestions(problemList)
-        const reviewId = Number(new URLSearchParams(window.location.search).get('review'))
-        const problemToReview = problemList.find((question) => question.id === reviewId)
-        if (problemToReview) {
-          setReviewProblem(problemToReview)
-          window.history.replaceState({}, '', window.location.pathname)
-        }
-      } catch (fetchError) { setError(fetchError.message) } finally { setLoading(false) }
-    }
-    fetchQuestions()
-  }, [authenticatedRequest])
+    const reviewId = Number(new URLSearchParams(window.location.search).get('review'))
+    if (!Number.isInteger(reviewId) || reviewId < 1) return undefined
 
-  useEffect(() => {
-    authenticatedRequest('/api/auth/profile/')
-      .then((data) => {
-        setSolvedIds(new Set(data.solved_problems.map((progress) => progress.problem.id)))
+    let active = true
+    authenticatedRequest('/api/home/')
+      .then((problemList) => {
+        if (!Array.isArray(problemList)) throw new Error('Unexpected response while loading the requested problem.')
+        const problemToReview = problemList.find((question) => question.id === reviewId)
+        if (!problemToReview) throw new Error('The requested problem could not be found.')
+        if (!active) return
+        setReviewProblem(problemToReview)
+        window.history.replaceState({}, '', window.location.pathname)
       })
-      .catch((requestError) => toast.error(requestError.message))
-  }, [authenticatedRequest, user])
+      .catch((requestError) => {
+        if (active) toast.error(requestError.message || 'Unable to load the requested problem.')
+      })
+    return () => { active = false }
+  }, [authenticatedRequest])
 
   useEffect(() => {
     if (!user) return
@@ -347,14 +339,10 @@ function Dashboard() {
     Promise.all([
       authenticatedRequest('/api/dashboard/stats/'),
       authenticatedRequest('/api/revisions/due-today/'),
-      authenticatedRequest('/api/analytics/confidence-trend/'),
-      authenticatedRequest('/api/analytics/pattern-strength/'),
-      authenticatedRequest('/api/analytics/recommendations/'),
-    ]).then(([stats, revisions, confidenceTrend, patternStrength, recommendations]) => {
+    ]).then(([stats, revisions]) => {
       if (!active) return
       setDashboardMetrics(stats)
       setTodayRevisions(revisions)
-      setDashboardInsights({ confidenceTrend, patternStrength, recommendations })
     }).catch((requestError) => {
       if (active) setDashboardError(requestError.message)
     }).finally(() => {
@@ -373,7 +361,6 @@ function Dashboard() {
       const nextInterval = Number(response?.interval ?? 0)
       const displayDays = Math.max(1, nextInterval || Math.ceil((new Date(response?.next_review_date).getTime() - Date.now()) / 86400000))
       toast.success(`Next review in ${displayDays} ${displayDays === 1 ? 'day' : 'days'}`)
-      setSolvedIds((current) => new Set([...current, problemId]))
       const [nextDue, updatedMetrics] = await Promise.all([
         authenticatedRequest('/api/revisions/due-today/'),
         authenticatedRequest('/api/dashboard/stats/'),
@@ -384,17 +371,11 @@ function Dashboard() {
       window.dispatchEvent(new Event('recalldsa:revisions-updated'))
     } catch (solveError) {
       toast.error(solveError.message)
-      setError(solveError.message)
     } finally {
       setSolvingId(null)
     }
   }
 
-  const filteredQuestions = useMemo(() => questions.filter((question) => {
-    const matchesDifficulty = difficulty === 'All' || question.difficulty === difficulty
-    const searchable = `${question.title} ${question.pattern?.p_name ?? ''} ${question.leetcode_id}`.toLowerCase()
-    return matchesDifficulty && searchable.includes(query.toLowerCase())
-  }), [difficulty, query, questions])
   const firstName = user?.username?.split(/[._-]/)[0] || 'there'
 
   return (
@@ -403,7 +384,6 @@ function Dashboard() {
         <Suspense fallback={<div className="overview-loading" role="status">Preparing your dashboard…</div>}>
           <DashboardOverview
             dashboardError={dashboardError}
-            dashboardInsights={dashboardInsights}
             dashboardLoading={dashboardLoading}
             dashboardMetrics={dashboardMetrics}
             firstName={firstName}
@@ -412,23 +392,6 @@ function Dashboard() {
             todayRevisions={todayRevisions}
           />
         </Suspense>
-        <section className="library-section" id="library">
-          <div className="section-heading"><div><p className="eyebrow">YOUR LIBRARY</p><h2>Problem patterns</h2></div><span className="result-count">{filteredQuestions.length} shown</span></div>
-          <div className="library-tools"><label className="search-field"><span aria-hidden="true">⌕</span><input onChange={(event) => setQuery(event.target.value)} placeholder="Search problems or patterns" value={query} /></label><div className="filter-group" aria-label="Filter by difficulty">{['All', 'Easy', 'Medium', 'Hard'].map((option) => <button className={difficulty === option ? 'active' : ''} key={option} onClick={() => setDifficulty(option)} type="button">{option}</button>)}</div></div>
-          {loading && <div aria-busy="true" aria-label="Loading problem library" className="problem-grid library-skeletons" role="status">{[0, 1, 2].map((item) => <article aria-hidden="true" className="problem-card" key={item}><i className="skeleton library-skeleton-title" /><i className="skeleton library-skeleton-line" /><i className="skeleton library-skeleton-line short" /><i className="skeleton library-skeleton-button" /></article>)}</div>}
-          {error && <div className="empty-state error-state">{error}</div>}
-          {!loading && !error && filteredQuestions.length === 0 && (
-            <div className="empty-state library-empty-state" role="status">
-              <span aria-hidden="true">{questions.length === 0 ? '▤' : '⌕'}</span>
-              <h3>{questions.length === 0 ? 'Your library is ready to grow' : 'No problems match this view'}</h3>
-              <p>{questions.length === 0 ? 'Add a few problems from a curated sheet to start building your revision queue.' : 'Try a different search or clear the selected difficulty filter.'}</p>
-              {questions.length === 0
-                ? <Link className="primary-button" to="/sheets">Explore problem sheets <span aria-hidden="true">↗</span></Link>
-                : <button className="secondary-button" onClick={() => { setQuery(''); setDifficulty('All') }} type="button">Clear search and filters</button>}
-            </div>
-          )}
-          {!loading && !error && filteredQuestions.length > 0 && <div className="problem-grid">{filteredQuestions.map((question) => { const solved = solvedIds.has(question.id); return <article className={`problem-card ${solved ? 'solved-card' : ''}`} key={question.id ?? question.q_id}><div className="card-topline"><span className={`difficulty-dot ${difficultyStyles[question.difficulty]}`} /><span className="difficulty-label">{question.difficulty}</span><span className="question-number">#{String(question.leetcode_id).padStart(4, '0')}</span></div><h3>{question.title}</h3><p className="pattern-label">{question.pattern?.p_name || 'Uncategorized pattern'}</p><div className="card-footer"><button className={`solve-button ${solved ? 'is-solved' : ''}`} disabled={solvingId === question.id} onClick={() => setReviewProblem(question)} type="button">{solved ? 'Review' : solvingId === question.id ? 'Saving...' : 'Mark as solved'}</button>{question.link && <a href={question.link} rel="noreferrer" target="_blank">Open problem <span>↗</span></a>}</div></article> })}</div>}
-        </section>
       </div>
       <AnimatePresence>
         {reviewProblem && <ConfidenceModal key={reviewProblem.id} problem={reviewProblem} onClose={() => setReviewProblem(null)} onSubmit={(confidence) => markSolved(reviewProblem.id, confidence)} submitting={solvingId === reviewProblem.id} />}

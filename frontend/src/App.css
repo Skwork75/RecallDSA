@@ -243,6 +243,9 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 3px solid 
 .revision-card h3 { font-family: 'Fraunces', serif; font-size: 1.5rem; letter-spacing: -.04em; margin: 14px 0 8px; }
 .revision-card-footer { margin-top: 18px; }
 .revision-card-footer .primary-button { margin-top: 0; width: 100%; justify-content: center; }
+.revision-card-footer.dashboard-revision-actions { display: grid; gap: 8px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.revision-card-footer.dashboard-revision-actions > button { margin: 0; min-height: 40px; }
+.revision-card-footer.dashboard-revision-actions .primary-button { width: auto; }
 .assessment-section { margin: 36px 0 48px; }
 .assessment-grid { display: grid; gap: 18px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); margin-top: 24px; }
 .assessment-card { background: var(--white); border: 1px solid var(--line); border-radius: 4px; box-shadow: 0 8px 24px rgba(30, 44, 35, .04); padding: 20px; }
