@@ -26,7 +26,7 @@
 .profile-activity-panel .analytics-heatmap-summary { margin: 0 0 8px; }
 .profile-activity-panel .analytics-heatmap { overflow: hidden; padding: 0; }
 .profile-activity-panel .react-calendar-heatmap { height: 100px; min-width: 0; width: 100%; }
-.profile-activity-panel .react-calendar-heatmap text { display: none; }
+.profile-activity-panel .react-calendar-heatmap text { fill: var(--muted); font-size: 8px; }
 .profile-footer { align-items: center; border-top: 1px solid var(--line); color: var(--muted); display: flex; font-size: 12px; justify-content: space-between; margin-top: 30px; padding-top: 20px; }
 .profile-footer a { color: var(--green); font-weight: 700; text-decoration: none; }
 .profile-footer a:hover { text-decoration: underline; }

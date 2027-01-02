@@ -104,9 +104,11 @@ function AnalyticsPage({ compact = false }) {
                     <span>{data.activity.reduce((sum, day) => sum + day.count, 0)} reviews in the last year</span>
                     <div className="heatmap-scale" aria-label="Less to more activity"><span>Less</span>{[0, 1, 2, 3, 4].map((level) => <i className={`heatmap-level-${level}`} key={level} />)}<span>More</span></div>
                   </div>
-                  <div className="analytics-heatmap" aria-label="Daily review activity for the last 90 days">
+                  <div className="analytics-heatmap" aria-label="Daily review activity for the last 365 days">
                     <CalendarHeatmap
                       endDate={dayLabels.end}
+                      showMonthLabels
+                      showWeekdayLabels
                       startDate={dayLabels.start}
                       values={heatmapValues.map((day) => ({ ...day, date: new Date(`${day.date}T00:00:00`) }))}
                       classForValue={(day) => `heatmap-level-${!day || day.count === 0 ? 0 : day.count < 3 ? 1 : day.count < 6 ? 2 : day.count < 10 ? 3 : 4}`}
